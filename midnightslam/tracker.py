@@ -30,6 +30,20 @@ def rodrigues(r):
     return np.eye(3)[None] + np.sin(th) * K + (1 - np.cos(th)) * K @ K
 
 
+def orient(img, pts, r=15):
+    """ORB-style orientation (intensity centroid over a disk of radius r) for each point, in degrees; -1 where the
+    patch would leave the image."""
+    H, W = img.shape; out = np.full(len(pts), -1.0)
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]; disk = (xx ** 2 + yy ** 2 <= r * r).astype(np.float32)
+    mx, my = (xx * disk).ravel(), (yy * disk).ravel()
+    for i, (x, y) in enumerate(pts):
+        x, y = int(round(float(x))), int(round(float(y)))
+        if r <= x < W - r and r <= y < H - r:
+            p = img[y - r:y + r + 1, x - r:x + r + 1].astype(np.float32).ravel()
+            out[i] = np.degrees(np.arctan2(p @ my, p @ mx)) % 360
+    return out
+
+
 class Map:
     def __init__(self):
         self.kfs = []            # dict(fi, t, R, tv, obs={tid: uv})
@@ -115,6 +129,33 @@ class Tracker:
         self.last_angle = ang
         return X, good
 
+    def triangulate_multiview(self, k, tids):
+        """Re-triangulate points from every keyframe that observed them (linear DLT over all views), judging parallax
+        by the widest pair of views and requiring a good reprojection in all of them."""
+        mp = self.m; Ki = np.linalg.inv(self.K)
+        for d in tids:
+            views = [j for j in range(mp.first.get(d, k), k + 1)
+                     if not mp.kfs[j].get('culled') and d in mp.kfs[j]['obs']]
+            if len(views) < 3: continue
+            A = []; rays = []; Cs = []
+            for j in views:
+                kf = mp.kfs[j]; P = self.K @ np.hstack([kf['R'], kf['tv'][:, None]]); u, v = kf['obs'][d]
+                A += [u * P[2] - P[0], v * P[2] - P[1]]
+                Cs.append(-kf['R'].T @ kf['tv'])
+            _, _, Vt = np.linalg.svd(np.array(A)); Xh = Vt[-1]
+            if abs(Xh[3]) < 1e-12: continue
+            X = Xh[:3] / Xh[3]; ok = True
+            for j in views:
+                kf = mp.kfs[j]; c = kf['R'] @ X + kf['tv']
+                if c[2] <= 0 or np.linalg.norm((self.K @ c)[:2] / c[2] - kf['obs'][d]) > self.tri_px: ok = False; break
+            if not ok: continue
+            R_ = np.array([X - C for C in Cs]); R_ /= np.linalg.norm(R_, axis=1, keepdims=True)
+            ang = np.degrees(np.arccos(np.clip((R_ @ R_.T).min(), -1, 1)))
+            if ang < self.min_angle: continue
+            mp.pts[d] = X
+            if ang < self.strong_angle: mp.weak.add(d)
+            else: mp.weak.discard(d)
+
     # ---------------------------------------------------------------- tracking
     def pnp(self):
         sel = [k for k, d in enumerate(self.ids) if d in self.m.pts]
@@ -183,6 +224,8 @@ class Tracker:
                 mp.pts[d] = x
                 if an < self.strong_angle: mp.weak.add(d)
                 else: mp.weak.discard(d)
+        if self.cfg_t.get('tri_multiview', False):
+            self.triangulate_multiview(k, [d for ts in groups.values() for d in ts])
         n0 = len(self.ids); self.detect(g)
         for tid in self.ids[n0:]: mp.first[int(tid)] = k
         mp.kfs[k]['obs'].update(zip(self.ids[n0:].tolist(), self.pts[n0:]))
@@ -195,20 +238,28 @@ class Tracker:
 
     # ---------------------------------------------------------------- descriptors and map-point search
     def detect_describe(self, g):
-        """Corners described exactly like map points (same detector, fixed size, no orientation), so descriptors
-        compare: map points are described at Shi-Tomasi corners, so search there too (plus ORB's FAST corners)."""
-        kps = []
+        """Corners described exactly like map points (same size, same orientation rule), so descriptors compare.
+        Map points are described at Shi-Tomasi corners, so optionally search there too (plus ORB's FAST corners)."""
+        pts = []
         if self.cfg_t.get('search_shi_tomasi', True):
             c = cv2.goodFeaturesToTrack(g, 3000, 0.001, 5)
-            if c is not None: kps = [cv2.KeyPoint(float(x), float(y), 31) for x, y in c[:, 0]]
-        if self.cfg_t.get('search_fast', True): kps = list(kps) + list(self.orb.detect(g, None))
+            if c is not None: pts = [tuple(p) for p in c[:, 0]]
+        if self.cfg_t.get('search_fast', True): pts += [k.pt for k in self.orb.detect(g, None)]
+        kps = self.keypoints(g, pts)
         if not kps: return np.zeros((0, 2), np.float32), None
-        kps2, des = self.orb.compute(g, [cv2.KeyPoint(k.pt[0], k.pt[1], 31) for k in kps])
+        kps2, des = self.orb.compute(g, kps)
         if des is None: return np.zeros((0, 2), np.float32), None
         return np.array([k.pt for k in kps2], np.float32), des
 
+    def keypoints(self, g, uv):
+        """KeyPoints for descriptor computation: fixed size; oriented (rotation invariant) if configured."""
+        if self.cfg_t.get('oriented_desc', False):
+            ang = orient(g, uv)
+            return [cv2.KeyPoint(float(x), float(y), 31, float(a)) for (x, y), a in zip(uv, ang)]
+        return [cv2.KeyPoint(float(x), float(y), 31) for x, y in uv]
+
     def describe(self, g, tids, uv):
-        kps = [cv2.KeyPoint(float(x), float(y), 31) for x, y in uv]
+        kps = self.keypoints(g, uv)
         kps2, des = self.orb.compute(g, kps)
         if des is None: return
         pos = {(round(k.pt[0], 2), round(k.pt[1], 2)): d for k, d in zip(kps2, des)}
@@ -344,9 +395,21 @@ class Tracker:
         x = res.x; pose = x[:6 * nf].reshape(nf, 6); X = x[6 * nf:].reshape(-1, 3)
         for j, k in enumerate(local):
             mp.kfs[k]['R'] = cv2.Rodrigues(pose[j, :3])[0]; mp.kfs[k]['tv'] = pose[j, 3:].copy()
-        err = np.linalg.norm(residual(x)[:2 * len(ok_)].reshape(-1, 2), axis=1); bad = set(op_[err > 3.0].tolist())
+        err = np.linalg.norm(residual(x)[:2 * len(ok_)].reshape(-1, 2), axis=1)
+        if not self.cfg_t.get('ba_drop_obs', False):           # original rule: any bad observation removes the point
+            bad = set(op_[err > 3.0].tolist())
+            for d, i in pidx.items():
+                if i in bad: mp.pts.pop(d, None)
+                else: mp.pts[d] = X[i]
+            return
+        # remove only the bad observations; drop a point when fewer than 2 good ones remain in the window
+        good_n = np.bincount(op_, weights=(err <= 3.0), minlength=len(pids)); tot_n = np.bincount(op_, minlength=len(pids))
+        for o in np.nonzero(err > 3.0)[0]:
+            k = kfl[ok_[o]]; d = pids[op_[o]]
+            mp.kfs[k]['obs'].pop(d, None)
+            if d in mp.pobs and k in mp.pobs[d]: mp.pobs[d].remove(k)
         for d, i in pidx.items():
-            if i in bad: mp.pts.pop(d, None)
+            if good_n[i] < 2 or good_n[i] < 0.5 * tot_n[i]: mp.pts.pop(d, None)
             else: mp.pts[d] = X[i]
 
     def local_ba(self, full=False, iters=15):

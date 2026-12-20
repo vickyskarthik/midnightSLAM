@@ -169,7 +169,17 @@ Settings that were tried and left off by default, judged only from single runs, 
 - essential-matrix bridging (`bridge_s`)
 - wider keyframe spacing (`kf_min_frames`)
 
-Known weaknesses the review identified, and the next things to fix:
+Fixes for the review's findings, measured on the tuning set over 5 start offsets (median 3 s window error averaged over fr1_xyz/desk/room; lower is better; baseline 4.38 cm, mean ATE 25.8 cm). All are left off by default:
+
+| Change | 3 s windows | ATE | Result |
+|---|---|---|---|
+| Remove only the bad observation in BA (`ba_drop_obs`) | 6.46 cm | 29.1 cm | worse (fr1_desk) |
+| Oriented descriptors (`oriented_desc`) | 4.59 cm | 23.1 cm | within noise |
+| Multi-view triangulation (`tri_multiview`) | 5.05 cm | 25.9 cm | worse |
+
+None of these targeted fixes moves the result beyond run-to-run noise. The limit looks structural: KLT tracks with descriptors bolted on, rather than features matched against the map every frame. `dataset_bench` also reports a 3 s window error: each 3 s window inside a map is aligned on its own, so splitting a trajectory cannot lower it.
+
+Known weaknesses the review identified:
 
 - **The tracking descriptors aren't invariant.** They are ORB at a fixed size without orientation, so they don't survive rotation or scale change.
 - **Map points are lost too easily.** A point is deleted when any single observation is off, and it is triangulated from only two views.

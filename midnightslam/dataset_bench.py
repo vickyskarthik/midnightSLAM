@@ -95,7 +95,23 @@ def score(trajs, gt, span, t0=0.0, min_map_s=2.0):
     cov = sum(r['t1'] - r['t0'] for r in rows)
     tw = sum(r['rmse_m'] * (r['t1'] - r['t0']) for r in rows) / cov if cov else float('nan')
     longest = max((r['t1'] - r['t0'] for r in rows), default=0.0)
-    return dict(maps=rows, n_maps=len(rows), coverage=cov / span, ate_tw_m=tw, longest_share=longest / span)
+    win = window_errors(trajs, gt, min_map_s)
+    return dict(maps=rows, n_maps=len(rows), coverage=cov / span, ate_tw_m=tw, longest_share=longest / span,
+                win3_m=float(np.median(win)) if win else float('nan'))
+
+
+def window_errors(trajs, gt, min_map_s=2.0, length=3.0, stride=1.0):
+    """RMSE of every `length`-second window inside a map, each aligned on its own. Unlike per-map ATE, splitting a
+    trajectory into more maps cannot lower it (all windows are the same length); breaks show up in coverage."""
+    out = []
+    for t, P in trajs:
+        if t[-1] - t[0] < max(min_map_s, length): continue
+        for a in np.arange(t[0], t[-1] - length + 1e-9, stride):
+            w = (t >= a) & (t <= a + length)
+            if w.sum() >= 5:
+                r = ate(t[w], P[w], gt)
+                if r: out.append(r[0])
+    return out
 
 
 def dedupe(trajs, overlap=0.5):
@@ -110,7 +126,8 @@ def dedupe(trajs, overlap=0.5):
 def report(name, trajs, gt, span, t0=0.0, min_map_s=2.0):
     r = score(trajs, gt, span, t0, min_map_s)
     log('bench', f"{name}: {r['n_maps']} map(s) of {min_map_s:g} s or more, coverage {100 * r['coverage']:.0f} %, "
-                 f"longest map {100 * r['longest_share']:.0f} %, ATE {100 * r['ate_tw_m']:.1f} cm (time-weighted)")
+                 f"longest map {100 * r['longest_share']:.0f} %, ATE {100 * r['ate_tw_m']:.1f} cm (time-weighted), "
+                 f"3 s windows {100 * r['win3_m']:.1f} cm (median)")
     for m in r['maps']:
         log('bench', f"  {m['t0']:.1f}-{m['t1']:.1f} s: ATE {100 * m['rmse_m']:.1f} cm over {m['path_m']:.1f} m, {m['poses']} poses")
     return r
@@ -121,9 +138,10 @@ def summarise(name, runs):
     f = lambda key, sc=1: [sc * r[key] for r in runs]
     med = lambda v: float(np.median(v))
     s = dict(n_runs=len(runs), ate_tw_cm=f('ate_tw_m', 100), coverage_pct=f('coverage', 100), n_maps=f('n_maps'),
-             longest_pct=f('longest_share', 100))
+             longest_pct=f('longest_share', 100), win3_cm=f('win3_m', 100))
     log('bench', f"{name} over {len(runs)} start offsets: ATE {med(s['ate_tw_cm']):.1f} cm "
-                 f"[{min(s['ate_tw_cm']):.1f}-{max(s['ate_tw_cm']):.1f}], coverage {med(s['coverage_pct']):.0f} % "
+                 f"[{min(s['ate_tw_cm']):.1f}-{max(s['ate_tw_cm']):.1f}], 3 s windows {med(s['win3_cm']):.1f} cm "
+                 f"[{min(s['win3_cm']):.1f}-{max(s['win3_cm']):.1f}], coverage {med(s['coverage_pct']):.0f} % "
                  f"[{min(s['coverage_pct']):.0f}-{max(s['coverage_pct']):.0f}], maps {med(s['n_maps']):g} "
                  f"[{min(s['n_maps'])}-{max(s['n_maps'])}], longest map {med(s['longest_pct']):.0f} %")
     return s

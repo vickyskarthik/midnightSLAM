@@ -45,6 +45,9 @@ tracker:
   local_map_kfs: 15       # ...from this many covisible keyframes
   local_map_radius: 8     # ...within this many pixels of their projection
   kf_cull: 0              # drop keyframes whose points are this share seen by 3+ other keyframes (0 = off)
+  ba_drop_obs: false      # BA outliers: remove only the bad observation, not the whole point (tried: not better)
+  oriented_desc: false    # rotation-invariant point descriptors (tried: within run-to-run noise)
+  tri_multiview: false    # re-triangulate from all observing keyframes (tried: not better)
   kf_min_frames: 3        # keyframe spacing: at least this many frames apart
   kf_max_frames: 20       # ...and at most this many
   kf_track_ratio: 0.75    # new keyframe when tracked map points fall below this share of the last keyframe's
