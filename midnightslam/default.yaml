@@ -37,6 +37,9 @@ tracker:
   relocalise_max_turn_dps: 90 # ...and turned at most 30 deg plus this many deg per second of gap
   merge_maps: true         # after tracking, join maps that see the same scene across a gap
   triangulation_px: 3.0    # reprojection gate when triangulating new points
+  bridge_s: 0              # experimental: bridge thin-map stretches with an essential matrix for up to this long (0 = off; measured worse)
+  bridge_speed_scale: true # ...taking scale from recent speed when no map points are shared
+  bridge_min_inliers: 30
   global_ba: true          # full bundle adjustment of each map at the end (offline)
   global_ba_iters: 30
 

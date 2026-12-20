@@ -151,6 +151,7 @@ What moved the numbers, measured on the night walk:
 - **Relocalisation:** 25 maps → 8-9.
 - **Ground-height scale correction:** on the last 19 s, error against ORB-SLAM3 is 4.4 %, against 16 % without it.
 - **What didn't help:** covisibility BA on its own, a ground-height term inside BA (`ground_weight`, off), discarding or clipping large scale corrections (`scale_height_gate`, `scale_clip`, off), more features, and a lower PnP inlier threshold.
+- **Bridging thin-map stretches didn't help either.** When PnP runs out of map points, `bridge_s` estimates motion from all tracked corners with an essential matrix and adds a keyframe to refill the map. It joined the first 12 s into one map, but cost elsewhere: 11-13 maps and 1.2-5.3 % on the parking stretch, against 9 maps and 0.7 % without it. It is off by default.
 - **Map merging doesn't fire on this walk.** Tracking is lost exactly when the map has run out of points, so neighbouring maps share almost no structure. The stitch step still bridges those gaps using ground height and motion.
 - **Loop closure isn't implemented yet.** The walk never returns within 11 m of an earlier spot, so it couldn't be tested here.
 
@@ -174,7 +175,7 @@ TUM camera intrinsics and distortion are built in and picked from the folder nam
 Planned next:
 
 1. Loop closure with pose-graph optimisation, tested on a walk that returns to its start.
-2. Fewer tracking losses in forward motion: keep low-parallax points as bearing-only constraints.
+2. Fewer tracking losses in forward motion: low-parallax points as bearing-only constraints inside bundle adjustment (simple essential-matrix bridging was tried and measured worse).
 3. IMU preintegration, which removes the scale problem outright.
 4. A C++ core with analytic Jacobians.
 

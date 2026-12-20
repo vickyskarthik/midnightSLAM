@@ -53,6 +53,7 @@ class Tracker:
         self.orb = cv2.ORB_create(2500, fastThreshold=8)
         self.lost = None; self.reloc_db = None; self.n_reloc = 0; self.reloc_s = cfg['tracker'].get('relocalise_s', 2.0); self.reloc_min = cfg["tracker"].get("relocalise_min_inliers", 30)
         self.reloc_speed = cfg['tracker'].get('relocalise_max_speed', 3.0); self.reloc_turn = cfg['tracker'].get('relocalise_max_turn_dps', 90.0)
+        self.bridge_s = cfg['tracker'].get('bridge_s', 1.0); self.n_bridge = 0; self.last_ok_t = -1e9
         self.cfg_t = cfg['tracker']; self.reloc_log = []; self.tri_px = cfg['tracker'].get('triangulation_px', 2.0)
 
     # ---------------------------------------------------------------- features
@@ -343,6 +344,43 @@ class Tracker:
     def index_obs(self, k):
         for d in self.m.kfs[k]['obs']: self.m.pobs.setdefault(d, []).append(k)
 
+    # ---------------------------------------------------------------- bridging thin-map stretches
+    def bridge(self, g):
+        """PnP failed for lack of map points (common when walking straight ahead: far points have too little
+        parallax to triangulate). Estimate the motion since the last keyframe from all tracked corners with an
+        essential matrix, take the scale from map points seen in both views (or from the recent speed), and add a
+        keyframe so the map refills. Allowed for at most bridge_s seconds after the last PnP success."""
+        if self.bridge_s <= 0 or self.t_now - self.last_ok_t > self.bridge_s: return False
+        mp = self.m; kf = mp.kfs[-1]; obs = kf['obs']
+        com = [k for k, d in enumerate(self.ids) if int(d) in obs]
+        if len(com) < 40: return False
+        a = np.array([obs[int(self.ids[k])] for k in com], np.float64); b = self.pts[com].astype(np.float64)
+        if np.median(np.linalg.norm(a - b, axis=1)) < 3.0: return False      # too little motion to tell
+        E, m = cv2.findEssentialMat(a, b, self.K, cv2.RANSAC, 0.999, 1.0)
+        if E is None or E.shape != (3, 3): return False
+        n, Rr, tr_, m2 = cv2.recoverPose(E, a, b, self.K, mask=m)
+        if n < self.cfg_t.get('bridge_min_inliers', 30): return False
+        tr_ = tr_[:, 0]; inl = m2[:, 0] > 0
+        # scale: depths of known map points in the keyframe vs. their depths with a unit baseline
+        P1 = self.K @ np.hstack([np.eye(3), np.zeros((3, 1))]); P2 = self.K @ np.hstack([Rr, tr_[:, None]])
+        ids = np.array([int(self.ids[k]) for k in com])
+        known = inl & np.array([d in mp.pts and d not in mp.weak for d in ids])
+        sc = None
+        if known.sum() >= 8:
+            X = cv2.triangulatePoints(P1, P2, a[known].T, b[known].T); zu = X[2] / X[3]
+            zk = np.array([(kf['R'] @ mp.pts[d] + kf['tv'])[2] for d in ids[known]])
+            r = zk / zu; r = r[(zu > 0) & (zk > 0)]
+            if len(r) >= 8: sc = float(np.median(r))
+        if sc is None:
+            if not self.cfg_t.get('bridge_speed_scale', True): return False
+            st = self.motion_state(mp, self.t_now)
+            if st['v'] <= 0: return False
+            sc = st['v'] * (self.t_now - kf['t'])
+        R = Rr @ kf['R']; tv = Rr @ kf['tv'] + sc * tr_
+        self.R, self.tv = R, tv; self.n_bridge += 1
+        if self.since_kf >= 2: self.add_kf(self.fi_now, self.t_now, g)
+        return True
+
     # ---------------------------------------------------------------- relocalisation
     def motion_state(self, mp, t):
         """Last pose and recent speed (map units per second) of a map, used to check a relocalisation."""
@@ -396,7 +434,7 @@ class Tracker:
 
     # ---------------------------------------------------------------- main step
     def step(self, fi, t, g):
-        self.t_now = t
+        self.t_now = t; self.fi_now = fi
         self.track(g); self.prev_g = g
         if self.m is None and self.lost is not None:
             if t > self.lost[1]: self.lost = None; self.reloc_db = None
@@ -410,7 +448,11 @@ class Tracker:
             elif len(self.pts) < 300:
                 self.detect(g)
         else:
-            if not self.pnp() and not (self.search_map(g) and self.pnp()):
+            ok = self.pnp() or (self.search_map(g) and self.pnp())
+            if ok: self.last_ok_t = t
+            if not ok and self.bridge(g):
+                pass
+            elif not ok:
                 if self.reloc_s > 0:
                     self.lost = (self.m, t + self.reloc_s); self.reloc_db = None
                     self.lost_state = self.motion_state(self.m, t)
@@ -564,6 +606,6 @@ def run(ws, cfg, video):
         log('track', f"map {kept}: {mp.kfs[0]['t']:.1f}-{mp.kfs[-1]['t']:.1f} s, {len(mp.kfs)} keyframes, {len(mp.pts)} points")
         kept += 1
     cov = sum(mp.kfs[-1]['t'] - mp.kfs[0]['t'] for mp in tr.maps if len(mp.kfs) >= 5)
-    log('track', f'{kept} map(s), tracked {cov:.1f} of {T[-1]:.1f} s, {tr.n_reloc} relocalisation(s), {sum(1 for r in tr.reloc_log if not r[3])} rejected')
+    log('track', f'{kept} map(s), tracked {cov:.1f} of {T[-1]:.1f} s, {tr.n_bridge} bridged frame(s), {tr.n_reloc} relocalisation(s), {sum(1 for r in tr.reloc_log if not r[3])} rejected')
     with open(ws.path('track', 'reloc_log.txt'), 'w') as fh:
         for r in tr.reloc_log: fh.write('%.2f dist/expected=%.2f turn=%.1f %s\n' % r)
