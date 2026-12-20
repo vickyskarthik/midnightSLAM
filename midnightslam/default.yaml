@@ -19,12 +19,18 @@ sfm:
 
 tracker:
   backend: own             # own = midnightSLAM's tracker, orbslam3 = ORB-SLAM3 (see below), none = skip
-  window: 8                # keyframes in the sliding-window bundle adjustment
+  window: 10               # keyframes optimised in local bundle adjustment
+  covisibility: true       # pick them by shared points (else: the most recent ones)
+  fixed_keyframes: 10      # covisible keyframes kept fixed as anchors
   max_features: 900
   min_pnp_inliers: 15
   min_parallax_deg: 0.5     # minimum triangulation angle for new map points (used for tracking)
   strong_parallax_deg: 1.5  # points below this stay out of bundle adjustment until re-triangulated
   init_parallax_px: 40      # median track motion needed before initialising a map
+  ground_weight: 0.0       # ground-height term inside bundle adjustment (experimental; 0 = off)
+  scale_correction: true   # after tracking, rescale so the camera height above the ground stays constant
+  relocalise_s: 2.0        # after tracking loss, try to find the lost map again for this long (0 = off)
+  relocalise_min_inliers: 30  # PnP inliers needed to accept a relocalisation
   global_ba: true          # full bundle adjustment of each map at the end (offline)
   global_ba_iters: 30
 

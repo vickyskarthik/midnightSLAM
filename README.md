@@ -126,26 +126,30 @@ On the night walk with ORB-SLAM3, this found the failure at 74.3 s without being
 - **Tracking:** KLT tracks matched to map points, then PnP RANSAC with LM refinement.
 - **Re-finding points:** map points that lost their track are re-attached by projecting them and matching ORB descriptors.
 - **Keyframes:** triangulated against the keyframe where each track started. Points under 1.5° of parallax are used for tracking but kept out of optimisation until a later keyframe gives them more parallax.
-- **Optimisation:** sliding-window bundle adjustment (8 keyframes, Huber loss, sparse Jacobian), plus one full pass per map at the end.
-- **Tracking loss:** the map is closed and a new one starts.
+- **Optimisation:** local bundle adjustment over the 10 keyframes that share the most points with the newest one, with 10 more held fixed as anchors (Huber loss, sparse Jacobian), plus one full pass per map at the end. Corners are refined to subpixel accuracy when a keyframe is added.
+- **Scale correction:** a single camera can't measure scale, so it slowly drifts. After tracking, a ground plane is fitted under each keyframe and the trajectory is rescaled so the camera height above the ground stays constant (the phone was held at a steady height).
+- **Tracking loss:** for 2 s the tracker tries to relocalise, matching ORB descriptors of the current frame against the lost map and solving PnP. If that fails, a new map starts.
 
 It writes the same files as ORB-SLAM3, so the two can be swapped in the config. Compared with COLMAP, aligned by a similarity transform (agreement between methods, not ground truth):
 
 | Clip | Tracker | Time tracked | Maps | Trajectory RMSE |
 |---|---|---|---|---|
 | 14 s sample | midnightSLAM v1 | 13.0 s | 1 | 23 cm (2.5 %) |
+| 14 s sample | midnightSLAM v2 | 13.0 s | 1 | 13 cm (1.4 %) |
 | 14 s sample | ORB-SLAM3 | 13.9 s | 1 | 3 cm (0.3 %) |
 | Night walk, parking (34 m) | midnightSLAM v1 | 72 of 94 s overall | 16 | 3.2 m (9.5 %) |
+| Night walk, parking (42 m) | midnightSLAM v2 | 90 of 94 s overall | 8 | 0.9 m (2.1 %) |
+| Night walk, start (15 m) | midnightSLAM v2 | | | 1.9 m (12.5 %) |
 | Night walk, parking (38 m) | ORB-SLAM3 | 80 of 94 s overall | 3 | 7 cm (0.2 %) |
 
-Run `python -m midnightslam.bench WORKSPACE track orb` to reproduce the numbers. The gap is long-range consistency: ORB-SLAM3 matches each point across many more keyframes through its covisibility graph, so it drifts far less over long stretches. Planned next:
+What moved the numbers in v2, measured on the night walk: relocalisation (25 maps → 8, once map and frame descriptors were computed the same way), and ground-height scale correction (parking stretch 6.0 % → 0.9 % before relocalisation joined it into a longer map). Covisibility BA and a ground-height term inside BA did not help on their own; the latter is off by default (`ground_weight: 0`).
 
-1. A local map built from covisible keyframes, instead of only the latest window.
-2. Matching against several keyframes, for longer point observations.
-3. Relocalisation after tracking loss, instead of starting a new map.
-4. Loop closure with pose-graph optimisation.
-5. IMU preintegration.
-6. A C++ core with analytic Jacobians.
+Run `python -m midnightslam.bench WORKSPACE track orb` to reproduce the numbers. ORB-SLAM3 is still far more consistent over long stretches. Planned next:
+
+1. Check relocalised poses before accepting them (the start of the walk rejoins with a scale jump).
+2. Loop closure with pose-graph optimisation.
+3. IMU preintegration, which removes the scale problem outright.
+4. A C++ core with analytic Jacobians.
 
 ## Findings from the night walk
 

@@ -37,17 +37,21 @@ class Map:
         self.first = {}          # tid -> index of keyframe where the track started
         self.desc = {}           # tid -> ORB descriptor from its latest keyframe observation
         self.weak = set()        # low-parallax points: used for tracking, kept out of bundle adjustment
+        self.pobs = {}           # tid -> keyframes observing it (covisibility)
+        self.h_ref = None        # camera height above the ground, in map units (scale anchor)
 
 
 class Tracker:
     def __init__(self, K, W, H, cfg):
         self.K = K; self.Ki = np.linalg.inv(K); self.W, self.H = W, H; c = cfg['tracker']
         self.window = c['window']; self.maxf = c['max_features']; self.min_inl = c['min_pnp_inliers']; self.min_angle = c.get('min_parallax_deg', 0.5); self.strong_angle = c.get('strong_parallax_deg', 1.0); self.init_parallax = c.get('init_parallax_px', 40)
+        self.covis = c.get('covisibility', True); self.strong_pnp = c.get('strong_pnp_min', 40); self.snap = c.get('subpixel_snap', True); self.ground_w = c.get('ground_weight', 1.0); self.rng = np.random.default_rng(0); self.n_fixed = c.get('fixed_keyframes', 10)
         self.maps = []; self.m = None; self.next_id = 0
         self.pts = np.zeros((0, 2), np.float32); self.ids = np.zeros(0, int); self.prev = None
         self.ref = None          # (fi, t, {tid: uv}) reference frame while initialising
         self.R = np.eye(3); self.tv = np.zeros(3); self.since_kf = 0; self.n_at_kf = 0
         self.orb = cv2.ORB_create(2500, fastThreshold=8)
+        self.lost = None; self.reloc_db = None; self.n_reloc = 0; self.reloc_s = cfg['tracker'].get('relocalise_s', 2.0); self.reloc_min = cfg["tracker"].get("relocalise_min_inliers", 30)
 
     # ---------------------------------------------------------------- features
     def detect(self, g):
@@ -93,7 +97,7 @@ class Tracker:
             mp.first.setdefault(int(tid), 0)
         for tid in self.ids: mp.first.setdefault(int(tid), 1)
         self.m = mp; self.maps.append(mp); self.R, self.tv = R, tvec[:, 0].copy()
-        self.describe(self.prev_g, self.ids, self.pts)
+        self.describe(self.prev_g, self.ids, self.pts); self.index_obs(0); self.index_obs(1)
         self.since_kf = 0; self.n_at_kf = len(mp.pts)
         return True
 
@@ -110,6 +114,8 @@ class Tracker:
     # ---------------------------------------------------------------- tracking
     def pnp(self):
         sel = [k for k, d in enumerate(self.ids) if d in self.m.pts]
+        strong = [k for k in sel if self.ids[k] not in self.m.weak]
+        if len(strong) >= self.strong_pnp: sel = strong          # low-parallax depths are biased: avoid them when possible
         self.why = 'few-corr'
         if len(sel) < self.min_inl: return False
         obj = np.array([self.m.pts[self.ids[k]] for k in sel]); img = self.pts[sel].astype(np.float64)
@@ -141,6 +147,11 @@ class Tracker:
 
     def add_kf(self, fi, t, g):
         mp = self.m; k = len(mp.kfs)
+        if self.snap and len(self.pts):                 # undo KLT drift: re-centre tracks on their corners
+            p0 = self.pts.reshape(-1, 1, 2).copy()
+            p1 = cv2.cornerSubPix(g, p0, (4, 4), (-1, -1), (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_COUNT, 20, 0.03))[:, 0]
+            ok = np.linalg.norm(p1 - self.pts, axis=1) < 2.0
+            self.pts[ok] = p1[ok]
         self.search_map(g)
         mp.kfs.append(dict(fi=fi, t=t, R=self.R.copy(), tv=self.tv.copy(), obs=dict(zip(self.ids.tolist(), self.pts))))
         groups = {}
@@ -164,10 +175,20 @@ class Tracker:
         for tid in self.ids[n0:]: mp.first[int(tid)] = k
         mp.kfs[k]['obs'].update(zip(self.ids[n0:].tolist(), self.pts[n0:]))
         self.describe(g, self.ids, self.pts)
+        self.index_obs(k)
+        if self.ground_w > 0: self.fit_ground(k)
         self.local_ba()
         self.since_kf = 0; self.n_at_kf = sum(1 for d in self.ids if d in mp.pts)
 
     # ---------------------------------------------------------------- descriptors and map-point search
+    def detect_describe(self, g):
+        """ORB corners described exactly like map points (fixed size, no orientation), so descriptors compare."""
+        kps = self.orb.detect(g, None)
+        if not kps: return np.zeros((0, 2), np.float32), None
+        kps2, des = self.orb.compute(g, [cv2.KeyPoint(k.pt[0], k.pt[1], 31) for k in kps])
+        if des is None: return np.zeros((0, 2), np.float32), None
+        return np.array([k.pt for k in kps2], np.float32), des
+
     def describe(self, g, tids, uv):
         kps = [cv2.KeyPoint(float(x), float(y), 31) for x, y in uv]
         kps2, des = self.orb.compute(g, kps)
@@ -185,9 +206,8 @@ class Tracker:
         X = np.array([mp.pts[d] for d in cand]); uv, z = self.proj(self.R, self.tv, X)
         vis = (z > 0.05) & (uv[:, 0] > 4) & (uv[:, 0] < self.W - 4) & (uv[:, 1] > 4) & (uv[:, 1] < self.H - 4)
         if not vis.any(): return 0
-        kps, des = self.orb.detectAndCompute(g, None)
-        if des is None or not len(kps): return 0
-        kp = np.array([k.pt for k in kps], np.float32)
+        kp, des = self.detect_describe(g)
+        if des is None or not len(kp): return 0
         from scipy.spatial import cKDTree
         tree = cKDTree(kp); used = set(); new_p, new_i = [], []
         occupied = cKDTree(self.pts) if len(self.pts) else None
@@ -205,56 +225,160 @@ class Tracker:
             self.pts = np.vstack([self.pts, np.array(new_p, np.float32)]); self.ids = np.r_[self.ids, np.array(new_i, int)]
         return len(new_p)
 
-    # ---------------------------------------------------------------- local bundle adjustment
-    def local_ba(self, full=False, iters=15):
-        mp = self.m; win = list(range(0 if full else max(0, len(mp.kfs) - self.window), len(mp.kfs)))
-        if len(win) < 3: return
-        nfix = 1 if full else 2; free = win[nfix:]
-        pids = sorted({d for k in win for d in mp.kfs[k]['obs'] if d in mp.pts and d not in mp.weak})
+    # ---------------------------------------------------------------- ground height (scale anchor)
+    def fit_ground(self, k):
+        """Plane under the camera from map points seen in the lower image; stores its normal (camera frame),
+        the camera height above it and the inlier points. Sets the map's reference height from early keyframes."""
+        mp = self.m; kf = mp.kfs[k]; R, tv = kf['R'], kf['tv']
+        tids = [d for d, uv in kf['obs'].items() if uv[1] > 0.55 * self.H and d in mp.pts and d not in mp.weak]
+        if len(tids) < 25: return
+        Y = np.array([mp.pts[d] for d in tids]) @ R.T + tv; ok = (Y[:, 2] > 0) & (Y[:, 1] > 0); Y = Y[ok]; tids = np.array(tids)[ok]
+        if len(Y) < 25: return
+        best = None
+        for _ in range(120):
+            a = Y[self.rng.choice(len(Y), 3, replace=False)]; n = np.cross(a[1] - a[0], a[2] - a[0]); nn = np.linalg.norm(n)
+            if nn < 1e-12: continue
+            n /= nn; n = n if n[1] > 0 else -n
+            if n[1] < 0.8: continue
+            h = n @ a[0]; inl = np.abs(Y @ n - h) < 0.04 * abs(h)
+            if h > 0 and (best is None or inl.sum() > best[0].sum()): best = (inl, n, h)
+        if best is None or best[0].sum() < 20: return
+        G = Y[best[0]]; c = G.mean(0); _, _, vt = np.linalg.svd(G - c); n = vt[2] * np.sign(vt[2][1])
+        kf['gnd'] = (n, float(n @ c), tids[best[0]].tolist())
+        hs = [mp.kfs[j]['gnd'][1] for j in range(len(mp.kfs)) if 'gnd' in mp.kfs[j]]
+        if mp.h_ref is None and len(hs) >= 5: mp.h_ref = float(np.median(hs))
+
+    # ---------------------------------------------------------------- bundle adjustment
+    def covisible(self, k, n_local, n_fixed, min_shared=15):
+        """Keyframes sharing points with keyframe k (ORB-SLAM3 style local map).
+        Returns (local, fixed): the most covisible keyframes to optimise, and others that see the same points,
+        kept fixed so the window stays anchored to the rest of the map."""
+        mp = self.m; cnt = {}
+        for d in mp.kfs[k]['obs']:
+            if d in mp.pts and d not in mp.weak:
+                for j in mp.pobs.get(d, ()):
+                    if j != k: cnt[j] = cnt.get(j, 0) + 1
+        local = [k] + [j for j, c in sorted(cnt.items(), key=lambda x: -x[1]) if c >= min_shared][:n_local - 1]
+        lset = set(local); pts = {d for j in local for d in mp.kfs[j]['obs'] if d in mp.pts and d not in mp.weak}
+        fc = {}
+        for d in pts:
+            for j in mp.pobs.get(d, ()):
+                if j not in lset: fc[j] = fc.get(j, 0) + 1
+        fixed = [j for j, _ in sorted(fc.items(), key=lambda x: -x[1])][:n_fixed]
+        return sorted(local), sorted(fixed)
+
+    def bundle_adjust(self, local, fixed, iters=15, verbose=False):
+        mp = self.m
+        if not fixed:                                   # gauge: keep the two oldest local keyframes fixed
+            if len(local) < 3: return
+            fixed, local = local[:2], local[2:]
+        kfl = list(local) + list(fixed); nf = len(local); kidx = {k: i for i, k in enumerate(kfl)}
+        pids = sorted({d for k in local for d in mp.kfs[k]['obs'] if d in mp.pts and d not in mp.weak})
         pidx = {d: i for i, d in enumerate(pids)}
         ok_, op_, uv_ = [], [], []
-        for j, k in enumerate(win):
+        for k in kfl:
             for d, uv in mp.kfs[k]['obs'].items():
-                if d in pidx: ok_.append(j); op_.append(pidx[d]); uv_.append(uv)
+                if d in pidx: ok_.append(kidx[k]); op_.append(pidx[d]); uv_.append(uv)
         if len(ok_) < 30: return
         ok_ = np.array(ok_); op_ = np.array(op_); uv_ = np.array(uv_, np.float64)
-        Rfix = np.array([mp.kfs[k]['R'] for k in win]); tfix = np.array([mp.kfs[k]['tv'] for k in win])
-        x0 = np.r_[np.concatenate([np.r_[cv2.Rodrigues(mp.kfs[k]['R'])[0][:, 0], mp.kfs[k]['tv']] for k in free]),
+        gk, gp, gn = [], [], []                             # ground rows: keyframe, point, normal
+        if self.ground_w > 0 and mp.h_ref:
+            for k in kfl:
+                if 'gnd' in mp.kfs[k]:
+                    n, _, tids = mp.kfs[k]['gnd']
+                    for d in tids:
+                        if d in pidx: gk.append(kidx[k]); gp.append(pidx[d]); gn.append(n)
+        gk = np.array(gk, int); gp = np.array(gp, int); gn = np.array(gn).reshape(-1, 3); href = mp.h_ref or 1.0
+        gscale = self.ground_w / (0.02 * href)            # a 2 % height error weighs like 1 px of reprojection
+        Rall = np.array([mp.kfs[k]['R'] for k in kfl]); tall = np.array([mp.kfs[k]['tv'] for k in kfl])
+        x0 = np.r_[np.concatenate([np.r_[cv2.Rodrigues(mp.kfs[k]['R'])[0][:, 0], mp.kfs[k]['tv']] for k in local]),
                    np.array([mp.pts[d] for d in pids]).ravel()]
-        nf = len(free); fx = self.K[0, 0]; fy = self.K[1, 1]; cx = self.K[0, 2]; cy = self.K[1, 2]
+        fx = self.K[0, 0]; fy = self.K[1, 1]; cx = self.K[0, 2]; cy = self.K[1, 2]
 
         def residual(x):
             pose = x[:6 * nf].reshape(nf, 6); X = x[6 * nf:].reshape(-1, 3)
-            R = Rfix.copy(); tt = tfix.copy(); R[nfix:] = rodrigues(pose[:, :3]); tt[nfix:] = pose[:, 3:]
+            R = Rall.copy(); tt = tall.copy(); R[:nf] = rodrigues(pose[:, :3]); tt[:nf] = pose[:, 3:]
             Y = np.einsum('nij,nj->ni', R[ok_], X[op_]) + tt[ok_]
             z = np.maximum(Y[:, 2], 1e-6)
-            return np.c_[fx * Y[:, 0] / z + cx - uv_[:, 0], fy * Y[:, 1] / z + cy - uv_[:, 1]].ravel()
+            r = np.c_[fx * Y[:, 0] / z + cx - uv_[:, 0], fy * Y[:, 1] / z + cy - uv_[:, 1]].ravel()
+            if len(gk):
+                G = np.einsum('nij,nj->ni', R[gk], X[gp]) + tt[gk]
+                r = np.r_[r, gscale * (np.sum(G * gn, 1) - href)]
+            return r
 
-        A = lil_matrix((2 * len(ok_), len(x0)), dtype=int); rows = np.arange(len(ok_))
+        A = lil_matrix((2 * len(ok_) + len(gk), len(x0)), dtype=int); rows = np.arange(len(ok_)); fr = ok_ < nf
         for r in (0, 1):
-            fr = ok_ >= nfix
-            for c in range(6): A[2 * rows[fr] + r, 6 * (ok_[fr] - nfix) + c] = 1
+            for c in range(6): A[2 * rows[fr] + r, 6 * ok_[fr] + c] = 1
             for c in range(3): A[2 * rows + r, 6 * nf + 3 * op_ + c] = 1
+        if len(gk):
+            g_rows = 2 * len(ok_) + np.arange(len(gk)); gf = gk < nf
+            for c in range(6): A[g_rows[gf], 6 * gk[gf] + c] = 1
+            for c in range(3): A[g_rows, 6 * nf + 3 * gp + c] = 1
         res = least_squares(residual, x0, jac_sparsity=A, loss='huber', f_scale=1.5, method='trf', x_scale='jac',
                             max_nfev=iters, xtol=1e-6, ftol=1e-6)
-        if full:
-            r0 = np.linalg.norm(residual(x0).reshape(-1, 2), axis=1); r1 = np.linalg.norm(res.fun.reshape(-1, 2), axis=1)
-            log('track', f'  BA {len(ok_)} obs: median reprojection {np.median(r0):.2f} -> {np.median(r1):.2f} px, '
-                         f'{res.nfev} evals, status {res.status}')
+        if verbose:
+            r0 = np.linalg.norm(residual(x0)[:2 * len(ok_)].reshape(-1, 2), axis=1); r1 = np.linalg.norm(res.fun[:2 * len(ok_)].reshape(-1, 2), axis=1)
+            log('track', f'  BA {len(ok_)} obs: median reprojection {np.median(r0):.2f} -> {np.median(r1):.2f} px')
         x = res.x; pose = x[:6 * nf].reshape(nf, 6); X = x[6 * nf:].reshape(-1, 3)
-        for j, k in enumerate(free):
+        for j, k in enumerate(local):
             mp.kfs[k]['R'] = cv2.Rodrigues(pose[j, :3])[0]; mp.kfs[k]['tv'] = pose[j, 3:].copy()
-        err = np.linalg.norm(residual(x).reshape(-1, 2), axis=1)
-        bad = set(op_[err > 3.0].tolist())
+        err = np.linalg.norm(residual(x)[:2 * len(ok_)].reshape(-1, 2), axis=1); bad = set(op_[err > 3.0].tolist())
         for d, i in pidx.items():
             if i in bad: mp.pts.pop(d, None)
             else: mp.pts[d] = X[i]
-        if not full:
-            last = mp.kfs[-1]; self.R, self.tv = last['R'].copy(), last['tv'].copy()
+
+    def local_ba(self, full=False, iters=15):
+        mp = self.m; n = len(mp.kfs)
+        if full:
+            self.bundle_adjust(list(range(1, n)), [0], iters, verbose=True); return
+        if self.covis:
+            local, fixed = self.covisible(n - 1, self.window, self.n_fixed)
+        else:
+            local, fixed = list(range(max(0, n - self.window), n)), []
+        self.bundle_adjust(local, fixed, iters)
+        last = mp.kfs[-1]; self.R, self.tv = last['R'].copy(), last['tv'].copy()
+
+    def index_obs(self, k):
+        for d in self.m.kfs[k]['obs']: self.m.pobs.setdefault(d, []).append(k)
+
+    # ---------------------------------------------------------------- relocalisation
+    def relocalise(self, g):
+        """Find the lost map again: match ORB features of this frame against its map points' descriptors,
+        then PnP RANSAC. On success tracking continues in the same map."""
+        mp, _ = self.lost
+        if self.reloc_db is None:
+            ids = [d for d in mp.pts if d in mp.desc]
+            if len(ids) < 50: return False
+            self.reloc_db = (np.array(ids), np.array([mp.desc[d] for d in ids]))
+        ids, D = self.reloc_db
+        kp, des = self.detect_describe(g)
+        if des is None or len(kp) < 50: return False
+        good = []
+        for m in cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(des, D, k=2):
+            if len(m) == 2 and m[0].distance < 60 and m[0].distance < 0.8 * m[1].distance: good.append(m[0])
+        if len(good) < 30: return False
+        obj = np.array([mp.pts[ids[m.trainIdx]] for m in good]); img = kp[[m.queryIdx for m in good]].astype(np.float64)
+        ok, rv, tv, inl = cv2.solvePnPRansac(obj, img, self.K, None, iterationsCount=300, reprojectionError=3.0, confidence=0.999,
+                                             flags=cv2.SOLVEPNP_EPNP)
+        if not ok or inl is None or len(inl) < self.reloc_min: return False
+        inl = inl[:, 0]; rv, tv = cv2.solvePnPRefineLM(obj[inl], img[inl], self.K, None, rv, tv)
+        self.R, self.tv = cv2.Rodrigues(rv)[0], tv[:, 0]
+        tids = np.array([ids[good[i].trainIdx] for i in inl]); uv = img[inl].astype(np.float32)
+        _, first = np.unique(tids, return_index=True)
+        self.pts, self.ids = uv[first], tids[first]
+        self.m = mp; self.lost = None; self.reloc_db = None; self.ref = None
+        self.n_track = len(self.ids); self.n_at_kf = self.n_track; self.since_kf = 99; self.n_reloc += 1
+        self.detect(g)
+        for tid in self.ids[len(first):]: mp.first.setdefault(int(tid), len(mp.kfs))
+        return True
 
     # ---------------------------------------------------------------- main step
     def step(self, fi, t, g):
         self.track(g); self.prev_g = g
+        if self.m is None and self.lost is not None:
+            if t > self.lost[1]: self.lost = None; self.reloc_db = None
+            elif fi % 2 == 0 and self.relocalise(g):
+                self.prev = g; return
         if self.m is None:
             if self.ref is None:
                 self.detect(g); self.ref = (fi, t, dict(zip(self.ids.tolist(), self.pts)))
@@ -264,11 +388,31 @@ class Tracker:
                 self.detect(g)
         else:
             if not self.pnp() and not (self.search_map(g) and self.pnp()):
+                if self.reloc_s > 0: self.lost = (self.m, t + self.reloc_s); self.reloc_db = None
                 self.m = None; self.pts = np.zeros((0, 2), np.float32); self.ids = np.zeros(0, int)
                 self.detect(g); self.ref = (fi, t, dict(zip(self.ids.tolist(), self.pts)))
             elif self.need_kf():
                 self.add_kf(fi, t, g)
         self.prev = g
+
+
+def scale_correct(tr, mp, smooth=7):
+    """Undo monocular scale drift: rescale trajectory increments (and points, relative to the keyframe where they
+    were first seen) so that the camera height above the fitted ground stays at its median value."""
+    tr.m = mp
+    for k in range(len(mp.kfs)):
+        if 'gnd' not in mp.kfs[k]: tr.fit_ground(k)
+    ks = [k for k in range(len(mp.kfs)) if 'gnd' in mp.kfs[k]]
+    if len(ks) < max(8, len(mp.kfs) // 5): return None
+    h = np.array([mp.kfs[k]['gnd'][1] for k in ks])
+    hs = np.array([np.median(h[max(0, i - smooth // 2): i + smooth // 2 + 1]) for i in range(len(h))])
+    s = np.interp(np.arange(len(mp.kfs)), ks, np.median(hs) / hs)
+    C = np.array([-k['R'].T @ k['tv'] for k in mp.kfs]); Cn = C.copy()
+    for k in range(1, len(C)): Cn[k] = Cn[k - 1] + 0.5 * (s[k] + s[k - 1]) * (C[k] - C[k - 1])
+    for k, kf in enumerate(mp.kfs): kf['tv'] = -kf['R'] @ Cn[k]
+    for d, x in list(mp.pts.items()):
+        f = mp.first.get(d, 0); mp.pts[d] = Cn[f] + s[f] * (x - C[f])
+    return float(s.max() / s.min())
 
 
 def run(ws, cfg, video):
@@ -284,6 +428,11 @@ def run(ws, cfg, video):
             if len(mp.kfs) < 5: continue
             t0 = time.time(); tr.m = mp; tr.local_ba(full=True, iters=cfg['tracker'].get('global_ba_iters', 30))
             log('track', f"global BA: {len(mp.kfs)} keyframes, {len(mp.pts)} points, {time.time() - t0:.0f} s")
+    if cfg['tracker'].get('scale_correction', True):
+        for mp in tr.maps:
+            if len(mp.kfs) >= 5:
+                r = scale_correct(tr, mp)
+                if r: log('track', f"scale correction from ground height: {mp.kfs[0]['t']:.1f}-{mp.kfs[-1]['t']:.1f} s, range x{r:.2f}")
     d = ws.path('track', mkdir=True); kept = 0; ep = meta['epoch']
     for old in __import__('glob').glob(ws.path('track', 'kf_run*')): __import__('os').remove(old)
     for mp in tr.maps:
@@ -302,4 +451,4 @@ def run(ws, cfg, video):
         log('track', f"map {kept}: {mp.kfs[0]['t']:.1f}-{mp.kfs[-1]['t']:.1f} s, {len(mp.kfs)} keyframes, {len(mp.pts)} points")
         kept += 1
     cov = sum(mp.kfs[-1]['t'] - mp.kfs[0]['t'] for mp in tr.maps if len(mp.kfs) >= 5)
-    log('track', f'{kept} map(s), tracked {cov:.1f} of {T[-1]:.1f} s')
+    log('track', f'{kept} map(s), tracked {cov:.1f} of {T[-1]:.1f} s, {tr.n_reloc} relocalisation(s)')
