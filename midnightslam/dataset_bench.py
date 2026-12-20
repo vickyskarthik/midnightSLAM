@@ -7,9 +7,12 @@ Supported layouts:
     python -m midnightslam.dataset_bench ~/data/rgbd_dataset_freiburg1_xyz
     python -m midnightslam.dataset_bench ~/data/MH_01_easy --compare orbslam3_traj.txt
 
-Reports, per map, the absolute trajectory error (RMSE after a similarity alignment, as usual for monocular
-methods) and how much of the sequence was tracked. --compare evaluates another trajectory in TUM format
-(time x y z qx qy qz qw; time in seconds or nanoseconds) the same way.
+Runs the tracker --offsets times (starting at frames 0, 1, 2, ...), because single runs are chaotic, and reports
+the median and range of: absolute trajectory error (RMSE after a per-map similarity alignment, as usual for
+monocular methods, time-weighted over maps), coverage, number of maps and the longest map's share. Maps shorter
+than --min-map-s are not scored, so that breaking into many short maps isn't rewarded. --compare scores another
+trajectory in TUM format (time x y z qx qy qz qw; seconds or nanoseconds); a quoted glob scores several maps and
+drops maps mostly overlapped by a longer one (ORB-SLAM3 can export maps it later merged).
 Note: EuRoC ground truth is the body (IMU) position, a few centimetres from the camera; this is the usual practice.
 """
 import argparse, glob, json, os, re, sys
@@ -79,22 +82,68 @@ def ate(t, P, gt, max_dt=0.02):
     return float(np.sqrt((e ** 2).mean())), float(np.linalg.norm(np.diff(G, axis=0), axis=1).sum()), int(ok.sum())
 
 
-def report(name, trajs, gt, span, t0=0.0):
+def score(trajs, gt, span, t0=0.0, min_map_s=2.0):
+    """Score one run. Each map gets its own similarity alignment (unavoidable for monocular), so splitting a
+    trajectory into pieces lowers its error on its own. To keep that from flattering a tracker that breaks
+    often, maps shorter than min_map_s are not scored (their time counts as untracked), and coverage and the
+    number of maps are reported next to the error: compare runs on all three."""
     rows = []
     for t, P in trajs:
+        if t[-1] - t[0] < min_map_s: continue
         r = ate(t, P, gt)
         if r: rows.append(dict(t0=float(t[0] - t0), t1=float(t[-1] - t0), rmse_m=r[0], path_m=r[1], poses=r[2]))
     cov = sum(r['t1'] - r['t0'] for r in rows)
-    log('bench', f'{name}: {len(rows)} map(s), tracked {cov:.1f} of {span:.1f} s ({100 * cov / span:.0f} %)')
-    for r in rows:
-        log('bench', f"  {r['t0']:.1f}-{r['t1']:.1f} s: ATE {100 * r['rmse_m']:.1f} cm over {r['path_m']:.1f} m, {r['poses']} poses")
-    return dict(maps=rows, tracked_s=cov, span_s=span)
+    tw = sum(r['rmse_m'] * (r['t1'] - r['t0']) for r in rows) / cov if cov else float('nan')
+    longest = max((r['t1'] - r['t0'] for r in rows), default=0.0)
+    return dict(maps=rows, n_maps=len(rows), coverage=cov / span, ate_tw_m=tw, longest_share=longest / span)
+
+
+def dedupe(trajs, overlap=0.5):
+    """Drop maps whose time span is mostly covered by a longer map (ORB-SLAM3 can export maps it later merged)."""
+    out = []
+    for t, P in sorted(trajs, key=lambda x: -(x[0][-1] - x[0][0])):
+        if any(min(t[-1], u[-1]) - max(t[0], u[0]) > overlap * (t[-1] - t[0]) for u, _ in out): continue
+        out.append((t, P))
+    return sorted(out, key=lambda x: x[0][0])
+
+
+def report(name, trajs, gt, span, t0=0.0, min_map_s=2.0):
+    r = score(trajs, gt, span, t0, min_map_s)
+    log('bench', f"{name}: {r['n_maps']} map(s) of {min_map_s:g} s or more, coverage {100 * r['coverage']:.0f} %, "
+                 f"longest map {100 * r['longest_share']:.0f} %, ATE {100 * r['ate_tw_m']:.1f} cm (time-weighted)")
+    for m in r['maps']:
+        log('bench', f"  {m['t0']:.1f}-{m['t1']:.1f} s: ATE {100 * m['rmse_m']:.1f} cm over {m['path_m']:.1f} m, {m['poses']} poses")
+    return r
+
+
+def summarise(name, runs):
+    """Median and range over runs started at different frames (the tracker is chaotic: one frame changes a lot)."""
+    f = lambda key, sc=1: [sc * r[key] for r in runs]
+    med = lambda v: float(np.median(v))
+    s = dict(n_runs=len(runs), ate_tw_cm=f('ate_tw_m', 100), coverage_pct=f('coverage', 100), n_maps=f('n_maps'),
+             longest_pct=f('longest_share', 100))
+    log('bench', f"{name} over {len(runs)} start offsets: ATE {med(s['ate_tw_cm']):.1f} cm "
+                 f"[{min(s['ate_tw_cm']):.1f}-{max(s['ate_tw_cm']):.1f}], coverage {med(s['coverage_pct']):.0f} % "
+                 f"[{min(s['coverage_pct']):.0f}-{max(s['coverage_pct']):.0f}], maps {med(s['n_maps']):g} "
+                 f"[{min(s['n_maps'])}-{max(s['n_maps'])}], longest map {med(s['longest_pct']):.0f} %")
+    return s
 
 
 def load_traj(path):
-    a = np.loadtxt(path, ndmin=2)
-    t = a[:, 0] * (1e-9 if a[0, 0] > 1e12 else 1)
-    return [(t, a[:, 1:4])]
+    """A trajectory file in TUM format, or a glob of several (one per map, e.g. ORB-SLAM3's _map*.txt)."""
+    out = []
+    for p in sorted(glob.glob(path)) or [path]:
+        a = np.loadtxt(p, ndmin=2)
+        if len(a) < 2: continue
+        t = a[:, 0] * (1e-9 if a[0, 0] > 1e12 else 1)
+        out.append((t, a[:, 1:4]))
+    return dedupe(out)
+
+
+def run_tracker(frames, times, K, W, H, cfg):
+    tr = track_frames(iter(frames), times - times[0], K, W, H, cfg)
+    return [(np.array([kf['t'] for kf in mp.kfs]) + times[0], np.array([-kf['R'].T @ kf['tv'] for kf in mp.kfs]))
+            for mp in tr.maps if len(mp.kfs) >= 5]
 
 
 def main(argv=None):
@@ -103,9 +152,13 @@ def main(argv=None):
     ap.add_argument('--intrinsics', help='fx,fy,cx,cy (overrides the built-in camera)')
     ap.add_argument('--width', type=int, default=0, help='resize images to this width (0 = keep)')
     ap.add_argument('--max-frames', type=int, default=0)
+    ap.add_argument('--offsets', type=int, default=5,
+                    help='run this many times, starting at frames 0, 1, 2, ...; report the median and range (default 5)')
+    ap.add_argument('--min-map-s', type=float, default=2.0, help='maps shorter than this are not scored (default 2 s)')
     ap.add_argument('--scale-correction', action='store_true',
                     help='rescale by ground height (only for a handheld camera at a steady height looking forward)')
-    ap.add_argument('--compare', action='append', default=[], help='another trajectory (TUM format) to evaluate')
+    ap.add_argument('--compare', action='append', default=[],
+                    help='another trajectory to score (TUM format; a quoted glob scores several maps, overlaps removed)')
     ap.add_argument('--out', help='write results as JSON')
     a = ap.parse_args(argv)
     root = os.path.expanduser(a.sequence)
@@ -121,17 +174,18 @@ def main(argv=None):
     K = np.array([[k[0], 0, k[2]], [0, k[1], k[3]], [0, 0, 1]]) * scale; K[2, 2] = 1
     cfg = config.load(a.config)
     cfg['tracker']['scale_correction'] = a.scale_correction
-    log('bench', f'{os.path.basename(root.rstrip("/"))}: {len(files)} frames {W}x{H}, {loader.__name__[5:]} layout')
-    t0 = times[0]
-    tr = track_frames(gray_frames(files, K, dist, scale), times - t0, K, W, H, cfg)
-    trajs = []
-    for mp in tr.maps:
-        if len(mp.kfs) < 5: continue
-        trajs.append((np.array([kf['t'] for kf in mp.kfs]) + t0, np.array([-kf['R'].T @ kf['tv'] for kf in mp.kfs])))
-    span = float(times[-1] - times[0])
-    res = {'midnightslam': report('midnightSLAM', trajs, gt, span, t0)}
+    log('bench', f'{os.path.basename(root.rstrip("/"))}: {len(files)} frames {W}x{H}, {loader.__name__[5:]} layout, '
+                 f'{a.offsets} start offset(s)')
+    frames = list(gray_frames(files, K, dist, scale)); span = float(times[-1] - times[0])
+    import copy, io, contextlib
+    runs = []
+    for off in range(a.offsets):
+        with contextlib.redirect_stdout(io.StringIO()):
+            trajs = run_tracker(frames[off:], times[off:], K, W, H, copy.deepcopy(cfg))
+        runs.append(report(f'midnightSLAM, start frame {off}', trajs, gt, float(times[-1] - times[off]), times[off], a.min_map_s))
+    res = {'midnightslam': dict(runs=runs, summary=summarise('midnightSLAM', runs))}
     for c in a.compare:
-        res[os.path.basename(c)] = report(os.path.basename(c), load_traj(c), gt, span, t0)
+        res[os.path.basename(c)] = report(os.path.basename(c), load_traj(c), gt, span, times[0], a.min_map_s)
     if a.out: json.dump(res, open(a.out, 'w'), indent=1)
 
 

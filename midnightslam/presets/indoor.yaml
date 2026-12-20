@@ -1,6 +1,7 @@
-# Tracker preset for handheld indoor footage (tuned on TUM RGB-D fr1_xyz / desk / room against ground truth).
-# Lower error there than the default (fr1_xyz 1 map 5.1 cm, fr1_desk 9.2 cm), but fr1_room still drifts within its
-# longer maps until loop closure exists. The default stays tuned for the outdoor night walk.
+# Tracker preset for handheld indoor footage, tuned on TUM RGB-D fr1_xyz / desk / room.
+# Over 5 start offsets it beats the default on fr1_xyz (5.0 vs 8.8 cm median) and on held-out fr1_plant
+# (13.5 vs 28.8 cm, ranges overlap); no measurable difference on fr1_desk, fr1_room or held-out fr1_desk2.
+# See the README benchmark table.
 # Use with:  --config indoor   (or copy these lines into your own YAML)
 tracker:
   search_shi_tomasi: true   # look for lost map points at the same kind of corner they were described at

@@ -132,74 +132,61 @@ On the night walk with ORB-SLAM3, this found the failure at 74.3 s without being
 - **Map merging:** after tracking, neighbouring maps that share points are joined with a similarity transform found by RANSAC.
 - **Scale correction:** a single camera can't measure scale, so it slowly drifts. After tracking, a ground plane is fitted under each keyframe and the trajectory is rescaled so the camera height above the ground stays constant (the phone was held at a steady height).
 
-It writes the same files as ORB-SLAM3, so the two can be swapped in the config. Compared with COLMAP, aligned by a similarity transform (agreement between methods, not ground truth):
+It writes the same files as ORB-SLAM3, so the two can be swapped in the config.
 
-| Clip | Tracker | Time tracked | Maps | Trajectory RMSE |
-|---|---|---|---|---|
-| 14 s sample | midnightSLAM v1 | 13.0 s | 1 | 23 cm (2.5 %) |
-| 14 s sample | midnightSLAM v3 | 13.0 s | 1 | 11 cm (1.2 %) |
-| 14 s sample | ORB-SLAM3 | 13.9 s | 1 | 3 cm (0.3 %) |
-| Night walk, parking (34 m) | midnightSLAM v1 | 72 of 94 s overall | 16 | 3.2 m (9.5 %) |
-| Night walk, parking (42 m) | midnightSLAM v3 | 83 of 94 s overall | 9 | 29 cm (0.7 %) |
-| Night walk, start (7 m) | midnightSLAM v3 | | | 22 cm (3.3 %) |
-| Night walk, 65-74 s (10 m) | midnightSLAM v3 | | | 34 cm (3.3 %) |
-| Night walk, parking (38 m) | ORB-SLAM3 | 80 of 94 s overall | 3 | 7 cm (0.2 %) |
+#### How good is it? (audited)
 
-What moved the numbers, measured on the night walk:
+An independent adversarial review of these benchmarks found two problems with the earlier numbers.
 
-- **Triangulation gate, 2 px → 3 px:** the biggest single gain. A quarter of new points were being rejected, which starved the map of points, so tracking kept failing. Parking error fell from 2.1 % to 0.7 %, and the start of the walk from 12.5 % to 3.3 %. Sensitivity to the guessed focal length also dropped: across focal ratios 0.86-0.98, sample errors now range 10-18 cm instead of 18-62 cm.
-- **Relocalisation:** 25 maps → 8-9.
-- **Ground-height scale correction:** on the last 19 s, error against ORB-SLAM3 is 4.4 %, against 16 % without it.
-- **What didn't help:** covisibility BA on its own, a ground-height term inside BA (`ground_weight`, off), discarding or clipping large scale corrections (`scale_height_gate`, `scale_clip`, off), more features, and a lower PnP inlier threshold.
-- **Bridging thin-map stretches didn't help either.** When PnP runs out of map points, `bridge_s` estimates motion from all tracked corners with an essential matrix and adds a keyframe to refill the map. It joined the first 12 s into one map, but cost elsewhere: 11-13 maps and 1.2-5.3 % on the parking stretch, against 9 maps and 0.7 % without it. It is off by default.
-- **Map merging doesn't fire on this walk.** Tracking is lost exactly when the map has run out of points, so neighbouring maps share almost no structure. The stitch step still bridges those gaps using ground height and motion.
-- **Loop closure isn't implemented yet.** The walk never returns within 11 m of an earlier spot, so it couldn't be tested here.
+- **Results are chaotic.** Starting the same sequence one or two frames later changes the error several-fold, so single runs can't rank settings. Every number below is therefore the median, with the range in brackets, over 5 runs starting at frames 0-4.
+- **Splitting a trajectory flatters it.** Each map gets its own similarity alignment, so cutting a trajectory into pieces lowers its error on its own. Maps shorter than 2 s are therefore not scored, and coverage and map count are given next to the error.
 
-Run `python -m midnightslam.bench WORKSPACE track orb` to reproduce the numbers.
+ATE in cm against TUM ground truth, keyframes only, from `python -m midnightslam.dataset_bench SEQUENCE [--config indoor]`. ORB-SLAM3 is monocular with its stock `TUM1.yaml`, run from the same start frames; its exported maps that overlap a longer map are removed.
 
-#### Benchmark on public datasets (ground truth)
+| Sequence | midnightSLAM default | midnightSLAM `indoor` | ORB-SLAM3 |
+|---|---|---|---|
+| *tuning set* | | | |
+| fr1_xyz (27 s) | 8.8 [5.8-15.9], 1 map, 100 % | 5.0 [3.6-6.2], 1 map, 99 % | 1.0 [0.9-1.1], 1 map, 99 % |
+| fr1_desk (20 s) | 36.5 [11.1-43.2], 2 maps, 99 % | 32.6 [9.6-43.8], 2 maps, 97 % | 1.6 [1.3-4.7], 1 map, 95 % |
+| fr1_room (45 s) | 32.0 [29.7-40.6], 5 maps, 99 % | 33.0 [24.6-53.7], 4 maps, 95 % | 7.4 [2.2-32.1], 1 map, 89 % |
+| *held out (never used for tuning)* | | | |
+| fr1_desk2 (25 s) | 28.6 [17.0-39.5], 3 maps, 73 % | 23.8 [16.8-37.7], 4 maps, 84 % | 31.8 [3.1-40.9], 1 map, 66 % |
+| fr1_plant (40 s) | 28.8 [21.0-43.8], 3 maps, 99 % | 13.5 [9.1-38.7], 3 maps, 99 % | 9.5 [3.9-27.8], 1 map, 99 % |
 
-`midnightslam.dataset_bench` runs the tracker on a TUM RGB-D or EuRoC MAV sequence. It reports absolute trajectory error after similarity alignment (the usual measure for a single camera) and how much of the sequence was tracked:
+What this does and doesn't show:
 
-```bash
-python -m midnightslam.dataset_bench ~/data/rgbd_dataset_freiburg1_xyz
-python -m midnightslam.dataset_bench ~/data/MH_01_easy --width 640 --compare orbslam3_MH01.txt --out mh01.json
-```
+- **ORB-SLAM3 is much better.** It is 5-20x more accurate on fr1_xyz and fr1_desk, and it keeps a single map where midnightSLAM breaks into 2-5 pieces. Because midnightSLAM is scored per piece, the real gap is larger than the per-map error suggests.
+- **fr1_desk2 is hard for both.** ORB-SLAM3 also varies a lot from run to run on fr1_room, desk2 and plant.
+- **The `indoor` preset helps on fr1_xyz.** It is ahead on held-out fr1_plant (median 13.5 vs 28.8 cm, but the ranges overlap). It is no different on fr1_desk and fr1_room. It was tuned on the tuning set, which is why fr1_desk2 and fr1_plant are reported separately.
+- **Scale drift is the dominant failure.** On fr1_xyz, a default run's scale shrinks to 0.44 of the truth within 10 s. On one fr1_desk run, the scale collapses within 2 s once well-triangulated points run out during fast panning. That mechanism was confirmed in that run but not shown to hold across runs.
+- **The night walk can't be checked against ground truth.** Against COLMAP, the default gives median 2.9 % [2.1-4.3] of path length over the scored segments, with the best segment at 1.4 % [0.9-1.7], 7 maps [6-8] and 73 s tracked. Using a 2 px instead of a 3 px triangulation gate gives 2.7 % [2.1-4.5]: no measurable difference. This comparison is also partly circular, because the tracker uses COLMAP's focal length. The single-run figures previously reported here (0.7 %, "the biggest single gain") did not survive repeated runs.
 
-TUM camera intrinsics and distortion are built in and picked from the folder name; EuRoC's are read from `sensor.yaml`. `--compare` scores another trajectory (TUM format) the same way, for example ORB-SLAM3's output on the same sequence. Ground-height scale correction is off by default here, because these cameras aren't held at a steady height looking forward.
+Settings that were tried and left off by default, judged only from single runs, so not conclusive either way:
 
-Results on three TUM RGB-D sequences (640x480, handheld; ATE after similarity alignment, per map; ORB-SLAM3 monocular with its stock `TUM1.yaml`, run on the same machine):
+- covisibility BA on its own
+- a ground-height term in BA (`ground_weight`)
+- gating or clipping scale corrections (`scale_height_gate`, `scale_clip`)
+- essential-matrix bridging (`bridge_s`)
+- wider keyframe spacing (`kf_min_frames`)
 
-| Sequence | Length | midnightSLAM (default) | midnightSLAM, `--config indoor` | ORB-SLAM3 |
-|---|---|---|---|---|
-| fr1_xyz | 27 s | 2 maps: 9.3, 2.6 cm | 1 map: 5.1 cm | 1 map: 0.7-1.0 cm (3 runs) |
-| fr1_desk | 20 s | 3 maps: 26.7, 2.3, 50.2 cm | 3 maps, 9.2 cm (time-weighted) | 1 map: 2.3 cm |
-| fr1_room | 45 s | 4 maps, 40.6 cm (time-weighted) | 6 maps, 37.1 cm (time-weighted) | 3 maps: 0.4-12.5 cm |
-| Night walk (vs COLMAP) | 94 s | 9 maps, parking 0.7 % | | 3 maps, parking 0.2 % |
+Known weaknesses the review identified, and the next things to fix:
 
-ORB-SLAM3 is still roughly 5-10x more accurate and keeps maps far longer. What the numbers showed:
+- **The tracking descriptors aren't invariant.** They are ORB at a fixed size without orientation, so they don't survive rotation or scale change.
+- **Map points are lost too easily.** A point is deleted when any single observation is off, and it is triangulated from only two views.
+- **Nothing tidies the map.** Duplicate points aren't fused, and there is no motion-only BA.
+- **Culled keyframes linger.** Triangulation can still anchor on a keyframe that culling removed.
 
-- **Scale drift is the main failure.** On fr1_xyz the default's first map shrinks to 0.44 of the true scale by 10 s, and then tracking breaks.
-- **On fr1_desk the cause was traced to fast panning.** Well-triangulated points drop to 10-30 per frame, PnP falls back on low-parallax points whose depths are biased, and the scale collapses within 2 s.
-- **Local-map tracking and keyframe culling (in the `indoor` preset).** Every second frame, points of the covisible keyframes are projected into the image and matched, so each point keeps being observed for as long as it is in view. Keyframes whose points are 90 % covered by three others are dropped, so the optimisation window spans more motion.
-- **fr1_room losses all happen in fast turns (40-77 deg/s)**, where too few well-triangulated points remain for PnP. Retrying PnP with all points (`pnp_weak_fallback`, on by default) cuts fr1_room from 10 maps to 6. The longer maps then show their drift; fr1_room is a loop, which is what loop closure would correct.
-- **The `indoor` preset** also changes three earlier settings: pose comes from well-triangulated points down to 15 of them, low-parallax points are refined in bundle adjustment once three keyframes see them, and lost map points are searched at the same kind of corner they were described at. That last change alone doubled how often lost points are found again.
-- **The default stays tuned for the night walk**, because the preset makes it slightly worse there.
-- **Wider keyframe spacing (`kf_min_frames: 6`)** gives fr1_xyz one map at 4.7 cm, but hurts the night walk. Results are also sensitive to these settings, a sign the tracker is still fragile.
-
-Reproduce: `python -m midnightslam.dataset_bench SEQUENCE [--config indoor]`.
+Loop closure is on the `loop-closure-wip` branch and doesn't work yet; see the notes there.
 
 #### Tests
 
-`pytest tests` runs geometry unit tests and a full end-to-end run on the sample clip (about a minute). CI runs both on every push.
+`pytest tests` runs geometry unit tests, map-bookkeeping regression tests and a full end-to-end run on the sample clip (about a minute). That run must track at least 80 % of the clip and agree with COLMAP to within 5 % of path length. CI runs all of them on every push.
 
-Planned next:
+Planned next, in this order. Each change is accepted only if it beats the run-to-run range above on the tuning set, and it is then reported on the held-out set.
 
-1. Keep map points alive across many keyframes (longer observation chains are what hold ORB-SLAM3's scale), and pick the keyframe spacing from the motion rather than a fixed frame count.
-2. Loop closure with pose-graph optimisation, tested on a walk that returns to its start.
-3. Fewer tracking losses in forward motion: low-parallax points as bearing-only constraints inside bundle adjustment (simple essential-matrix bridging was tried and measured worse).
-4. IMU preintegration, which removes the scale problem outright.
-5. A C++ core with analytic Jacobians.
+1. Keep map points alive: oriented multi-scale descriptors, drop single bad observations instead of whole points, multi-view triangulation, point fusion, motion-only BA, and re-anchoring when keyframes are culled.
+2. Loop closure on top of that (see the `loop-closure-wip` branch).
+3. IMU preintegration, which removes the scale problem outright.
 
 ## Findings from the night walk
 

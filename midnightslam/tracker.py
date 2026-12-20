@@ -478,7 +478,6 @@ class Tracker:
         self.m = mp; self.lost = None; self.reloc_db = None; self.ref = None
         self.n_track = len(self.ids); self.n_at_kf = self.n_track; self.since_kf = 99; self.n_reloc += 1
         self.detect(g)
-        for tid in self.ids[len(first):]: mp.first.setdefault(int(tid), len(mp.kfs))
         return True
 
     # ---------------------------------------------------------------- main step
@@ -516,9 +515,11 @@ class Tracker:
 
 def compact(mp):
     """Remove culled keyframes for good and renumber the rest."""
+    n = len(mp.kfs)
+    mp.first = {d: min(max(int(f), 0), n - 1) for d, f in mp.first.items()} if n else {}   # never point past the end
     keep = [i for i, kf in enumerate(mp.kfs) if not kf.get('culled')]
-    if len(keep) == len(mp.kfs): return
-    new = {o: n for n, o in enumerate(keep)}; nxt = np.searchsorted(keep, np.arange(len(mp.kfs)))
+    if len(keep) == n: return
+    nxt = np.searchsorted(keep, np.arange(n))
     mp.kfs = [mp.kfs[i] for i in keep]
     mp.first = {d: int(min(nxt[f], len(keep) - 1)) for d, f in mp.first.items()}
     mp.pobs = {}
@@ -535,13 +536,14 @@ def umeyama(A, B):
     return s, R, ma - s * R @ mb
 
 
-def merge_maps(A, B, n_kf=15, min_inliers=20, max_gap_s=5.0, rng=np.random.default_rng(0)):
+def merge_maps(A, B, n_kf=15, min_inliers=20, max_gap_s=5.0, rng=None):
     """Join map B onto the end of map A when they see the same scene around the gap between them: match ORB
     descriptors of points seen at the end of A and the start of B, estimate the similarity between them with
     RANSAC, check that the joined path is continuous, then move B into A's frame and fuse the shared points.
     Returns a short description of the merge, or None."""
     gap = B.kfs[0]['t'] - A.kfs[-1]['t']
     if gap > max_gap_s: return None
+    rng = rng or np.random.default_rng(0)                # fresh per call: results must not depend on earlier calls
     def pts_of(mp, kfs):
         ids = {d for k in kfs for d in mp.kfs[k]['obs'] if d in mp.pts and d in mp.desc and d not in mp.weak}
         ids = sorted(ids); return np.array(ids), np.array([mp.desc[d] for d in ids]) if ids else None

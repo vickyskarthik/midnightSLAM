@@ -13,6 +13,12 @@ def test_sample_end_to_end(tmp_path):
     assert s['sparse_points'] > 300                    # varies by machine: COLMAP's result is not bit-identical
     for f in ('map/map.npz', 'map/sparse_map.ply', 'map/topdown.png', 'render/demo.mp4', 'viewer/index.html'):
         assert (out / f).exists(), f
-    # the tracker must cover nearly all of the clip
-    maps = [f for f in os.listdir(out / 'track') if f.startswith('kf_run.txt_map') and not f.endswith('_points.txt')]
-    assert maps
+    # the tracker must cover nearly all of the clip and agree with COLMAP (catches accuracy regressions;
+    # thresholds are loose because COLMAP's own result differs between machines)
+    from midnightslam import bench
+    from midnightslam.common import Workspace
+    r = bench.compare(Workspace(str(out)), 'track')
+    assert r['tracked_s'] > 0.8 * r['duration_s'], r['tracked_s']
+    good = [p for p in r['pairs'] if p['cams'] >= 15]
+    assert good, r['pairs']
+    assert max(p['rmse_pct'] for p in good) < 5.0, [round(p['rmse_pct'], 2) for p in good]
