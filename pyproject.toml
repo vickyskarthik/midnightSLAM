@@ -25,4 +25,4 @@ Homepage = "https://github.com/vickyskarthik/midnightSLAM"
 packages = ["midnightslam"]
 
 [tool.setuptools.package-data]
-midnightslam = ["default.yaml", "viewer_template.html"]
+midnightslam = ["default.yaml", "viewer_template.html", "presets/*.yaml"]

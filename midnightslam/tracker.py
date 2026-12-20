@@ -187,8 +187,13 @@ class Tracker:
 
     # ---------------------------------------------------------------- descriptors and map-point search
     def detect_describe(self, g):
-        """ORB corners described exactly like map points (fixed size, no orientation), so descriptors compare."""
-        kps = self.orb.detect(g, None)
+        """Corners described exactly like map points (same detector, fixed size, no orientation), so descriptors
+        compare: map points are described at Shi-Tomasi corners, so search there too (plus ORB's FAST corners)."""
+        kps = []
+        if self.cfg_t.get('search_shi_tomasi', True):
+            c = cv2.goodFeaturesToTrack(g, 3000, 0.001, 5)
+            if c is not None: kps = [cv2.KeyPoint(float(x), float(y), 31) for x, y in c[:, 0]]
+        if self.cfg_t.get('search_fast', True): kps = list(kps) + list(self.orb.detect(g, None))
         if not kps: return np.zeros((0, 2), np.float32), None
         kps2, des = self.orb.compute(g, [cv2.KeyPoint(k.pt[0], k.pt[1], 31) for k in kps])
         if des is None: return np.zeros((0, 2), np.float32), None
@@ -278,7 +283,9 @@ class Tracker:
             if len(local) < 3: return
             fixed, local = local[:2], local[2:]
         kfl = list(local) + list(fixed); nf = len(local); kidx = {k: i for i, k in enumerate(kfl)}
-        pids = sorted({d for k in local for d in mp.kfs[k]['obs'] if d in mp.pts and d not in mp.weak})
+        wk = self.cfg_t.get('ba_weak_min_obs', 0)          # optionally refine low-parallax points too, once seen often enough
+        pids = sorted({d for k in local for d in mp.kfs[k]['obs'] if d in mp.pts and
+                       (d not in mp.weak or (wk and len(mp.pobs.get(d, ())) >= wk))})
         pidx = {d: i for i, d in enumerate(pids)}
         ok_, op_, uv_ = [], [], []
         for k in kfl:

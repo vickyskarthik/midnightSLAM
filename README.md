@@ -170,13 +170,22 @@ TUM camera intrinsics and distortion are built in and picked from the folder nam
 
 Results on three TUM RGB-D sequences (640x480, handheld; ATE after similarity alignment, per map; ORB-SLAM3 monocular with its stock `TUM1.yaml`, run on the same machine):
 
-| Sequence | Length | midnightSLAM (default) | midnightSLAM, `kf_min_frames: 6` | ORB-SLAM3 |
+| Sequence | Length | midnightSLAM (default) | midnightSLAM, `--config indoor` | ORB-SLAM3 |
 |---|---|---|---|---|
-| fr1_xyz | 27 s | 2 maps: 9.3 cm, 2.6 cm | 1 map: 4.7 cm | 1 map: 0.7-1.0 cm (3 runs) |
-| fr1_desk | 20 s | 3 maps: 26.7, 2.3, 50.2 cm | 4 maps: 2.0, 26.5, 2.6, 20.1 cm | 1 map: 2.3 cm |
-| fr1_room | 45 s | 4 maps: 52, 43, 29, 22 cm | 9 maps: 3.6-53.7 cm | 3 maps: 9.4, 12.5, 0.4 cm |
+| fr1_xyz | 27 s | 2 maps: 9.3, 2.6 cm | 1 map: 5.7 cm | 1 map: 0.7-1.0 cm (3 runs) |
+| fr1_desk | 20 s | 3 maps: 26.7, 2.3, 50.2 cm | 2 maps: 23.8, 24.6 cm | 1 map: 2.3 cm |
+| fr1_room | 45 s | 4 maps: 22-52 cm | 12 maps: 2-16 cm | 3 maps: 0.4-12.5 cm |
+| Night walk (vs COLMAP) | 94 s | 9 maps, parking 0.7 % | 10 maps, parking 1.3 % | 3 maps, parking 0.2 % |
 
-So against ground truth, ORB-SLAM3 is roughly 5-10x more accurate and keeps maps far longer. The main failure is monocular scale drift: on fr1_xyz the first map's scale shrinks steadily to 0.44 of the truth by 10 s, and then tracking breaks. Spacing keyframes further apart (`kf_min_frames: 6`) helps the TUM sequences but hurts the night walk (parking 0.7 % → 1.3 %, 11 maps), so the default stays at 3. The keyframe rules are configurable: `kf_min_frames`, `kf_max_frames`, `kf_track_ratio`, `kf_min_tracked`, `kf_parallax_px`.
+ORB-SLAM3 is still roughly 5-10x more accurate and keeps maps far longer. What the numbers showed:
+
+- **Scale drift is the main failure.** On fr1_xyz the default's first map shrinks to 0.44 of the true scale by 10 s, and then tracking breaks.
+- **On fr1_desk the cause was traced to fast panning.** Well-triangulated points drop to 10-30 per frame, PnP falls back on low-parallax points whose depths are biased, and the scale collapses within 2 s.
+- **The `indoor` preset** addresses this three ways: pose comes from well-triangulated points down to 15 of them, low-parallax points are refined in bundle adjustment once three keyframes see them, and lost map points are searched at the same kind of corner they were described at. That last change alone doubled how often lost points are found again.
+- **The default stays tuned for the night walk**, because the preset makes it slightly worse there.
+- **Wider keyframe spacing (`kf_min_frames: 6`)** gives fr1_xyz one map at 4.7 cm, but hurts the night walk. Results are also sensitive to these settings, a sign the tracker is still fragile.
+
+Reproduce: `python -m midnightslam.dataset_bench SEQUENCE [--config indoor]`.
 
 #### Tests
 

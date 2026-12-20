@@ -37,6 +37,9 @@ tracker:
   relocalise_max_turn_dps: 90 # ...and turned at most 30 deg plus this many deg per second of gap
   merge_maps: true         # after tracking, join maps that see the same scene across a gap
   triangulation_px: 3.0    # reprojection gate when triangulating new points
+  search_shi_tomasi: false # also search lost map points at Shi-Tomasi corners (on in the indoor preset)
+  strong_pnp_min: 40      # use only well-triangulated points for pose when at least this many are visible
+  ba_weak_min_obs: 0      # refine low-parallax points in BA once seen by this many keyframes (0 = never)
   kf_min_frames: 3        # keyframe spacing: at least this many frames apart (6 is better on TUM RGB-D, worse on the night walk)
   kf_max_frames: 20       # ...and at most this many
   kf_track_ratio: 0.75    # new keyframe when tracked map points fall below this share of the last keyframe's
