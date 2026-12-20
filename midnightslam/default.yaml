@@ -17,8 +17,18 @@ sfm:
   overlap: 12              # sequential matching window
   min_images: 20           # sub-models with fewer registered images are ignored
 
-orbslam:
-  enabled: auto            # auto = run if binary and vocabulary are found
+tracker:
+  backend: own             # own = midnightSLAM's tracker, orbslam3 = ORB-SLAM3 (see below), none = skip
+  window: 8                # keyframes in the sliding-window bundle adjustment
+  max_features: 900
+  min_pnp_inliers: 15
+  min_parallax_deg: 0.5     # minimum triangulation angle for new map points (used for tracking)
+  strong_parallax_deg: 1.5  # points below this stay out of bundle adjustment until re-triangulated
+  init_parallax_px: 40      # median track motion needed before initialising a map
+  global_ba: true          # full bundle adjustment of each map at the end (offline)
+  global_ba_iters: 30
+
+orbslam:                   # only used with tracker.backend: orbslam3
   binary: null             # path to ORB_SLAM3/Examples/Monocular/mono_euroc (built with third_party/build_orbslam3.sh)
   vocabulary: null         # path to ORB_SLAM3/Vocabulary/ORBvoc.txt
 

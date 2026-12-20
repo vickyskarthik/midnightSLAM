@@ -3,6 +3,8 @@
 render:
   title: "midnightSLAM sample - 14 s in a parking garage"
   subtitle: "Phone held in hand, no gimbal  |  night-time  |  faces and number plates blurred"
+tracker:
+  backend: own        # or orbslam3, with the two paths below
 orbslam:
   binary: null        # e.g. ~/orb/ORB_SLAM3/Examples/Monocular/mono_euroc
   vocabulary: null    # e.g. ~/orb/ORB_SLAM3/Vocabulary/ORBvoc.txt

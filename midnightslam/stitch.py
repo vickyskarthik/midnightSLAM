@@ -79,9 +79,9 @@ def find_failure(m, T, vo_dist, tol=1.6, win_s=2.0):
     return None
 
 
-def orb_maps(ws, epoch):
+def orb_maps(ws, epoch, folder='orb'):
     out = []
-    for f in sorted(glob.glob(ws.path('orb', 'kf_run.txt_map*[0-9].txt'))):
+    for f in sorted(glob.glob(ws.path(folder, 'kf_run.txt_map*[0-9].txt'))):
         a = np.loadtxt(f, ndmin=2)
         if len(a) < 8: continue
         t = a[:, 0] / 1e9                          # EuRoC keyframe files are in nanoseconds
@@ -175,14 +175,16 @@ def run(ws, cfg, video):
     keep = json.load(open(ws.path('sfm', 'calib.json')))['models']
     raw = [dict(k=k, **load_model(ws.path('sfm', 'sparse', str(k)))) for k in keep]
     raw.sort(key=lambda m: m['ids'][0])
-    orbs = orb_maps(ws, meta['epoch'])
+    backend = cfg['tracker']['backend']
+    orbs = orb_maps(ws, meta['epoch'], 'track' if backend == 'own' else 'orb') if backend != 'none' else []
+    tname = 'the tracker' if backend == 'own' else 'ORB-SLAM3'
     report = []
     for j, m in enumerate(raw):
         m['cut_frame'] = None
         if cfg['stitch']['failure_check']:
             cut = find_failure(m, T, vdist)
             if cut is not None and cut < len(m['ids']) - 1 and orb_agrees(m, cut, T, orbs):
-                log('stitch', f'sub-model {m["k"]}: speed mismatch with VO at {T[m["ids"][cut]]:.1f} s, but ORB-SLAM3 agrees '
+                log('stitch', f'sub-model {m["k"]}: speed mismatch with VO at {T[m["ids"][cut]]:.1f} s, but {tname} agrees '
                               'with the sub-model there, so VO drifted; sub-model kept'); cut = None
             if cut is not None and cut < len(m['ids']) - 1:
                 cf = int(m['ids'][cut]); m['cut_frame'] = cf
@@ -198,7 +200,7 @@ def run(ws, cfg, video):
                     m['Rs'] = np.concatenate([m['Rs'], sp['Rs']])[o]
                     m['pts'] = np.vstack([m['pts'], sp['pts']]); m['first'] = np.r_[m['first'], sp['first']]
                     m['cols'] = np.vstack([m['cols'], np.full((len(sp['pts']), 3), 150, np.uint8)])
-                    msg += f'; spliced {sp["n"]} ORB-SLAM3 keyframes (fit {sp["resid"]:.2f} steps)'
+                    msg += f'; spliced {sp["n"]} keyframes from {tname} (fit {sp["resid"]:.2f} steps)'
                 else:
                     msg += '; the rest is bridged with VO'
                 log('stitch', msg); report.append(dict(model=m['k'], cut_time=float(T[cf]), orb_splice=sp is not None))

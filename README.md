@@ -52,7 +52,7 @@ This takes under a minute on a laptop CPU and writes:
 | What happened: sub-models, gaps, detected failures | `runs/sample/map/summary.json` |
 | Dataset for other SLAM tools (EuRoC / TUM) | `runs/sample/dataset/` |
 
-ORB-SLAM3 and dense reconstruction are optional. Build them with `third_party/build_orbslam3.sh` and `third_party/build_openmvs.sh`, then set their paths in the config.
+The keyframe tracker is midnightSLAM's own (`tracker.backend: own`), so nothing else needs building. Dense reconstruction is optional: build OpenMVS with `third_party/build_openmvs.sh` and set `dense.openmvs_bin`. You can also switch the tracker to ORB-SLAM3 (`third_party/build_orbslam3.sh`, `tracker.backend: orbslam3`), which is currently more accurate.
 
 For your own video:
 
@@ -84,7 +84,7 @@ flowchart LR
     P --> V[Visual odometry]
     V --> S[Structure from motion<br/>self-calibration]
     S --> V2[Odometry again<br/>calibrated focal]
-    V2 --> O[ORB-SLAM3<br/>optional]
+    V2 --> O[Keyframe tracker<br/>own or ORB-SLAM3]
     V2 --> M[Stitching<br/>failure check, level, scale]
     O --> M
     M --> D[Dense MVS<br/>optional]
@@ -102,7 +102,7 @@ flowchart LR
 | `vo` | keyframe monocular visual odometry: tracking, essential matrix, ground-plane scale |
 | `sfm` | COLMAP on the keyframes, self-calibrating the focal length and lens distortion |
 | `vo2` | visual odometry again with the calibrated focal length |
-| `orbslam` | ORB-SLAM3 monocular run, used as a cross-check and to fill failures (optional) |
+| `track` | keyframe tracker: midnightSLAM's own, or ORB-SLAM3; used as a cross-check and to fill failures |
 | `stitch` | finds where a sub-model lost registration, levels each one on the ground, scales it from the camera height, and joins them, bridging gaps with odometry |
 | `topdown` | top-down map image |
 | `dense` | OpenMVS multi-view stereo per sub-model, moved into the shared map frame (optional) |
@@ -111,12 +111,41 @@ flowchart LR
 
 ### Failure detection
 
-A reconstruction can lose registration without reporting it: the path jumps, stretches or freezes while you keep walking. `stitch` compares each sub-model's camera speed with the odometry's. A jump, a freeze, or a 2-second mismatch flags a failure. When ORB-SLAM3 covers the stretch, it decides which side drifted:
+A reconstruction can lose registration without reporting it: the path jumps, stretches or freezes while you keep walking. `stitch` compares each sub-model's camera speed with the odometry's. A jump, a freeze, or a 2-second mismatch flags a failure. When the keyframe tracker covers the stretch, it decides which side drifted:
 
-- If ORB-SLAM3 agrees with the sub-model, the odometry was wrong and the sub-model is kept.
-- Otherwise the sub-model is cut at the failure, and ORB-SLAM3's keyframes and points take over after it.
+- If the tracker agrees with the sub-model, the odometry was wrong and the sub-model is kept.
+- Otherwise the sub-model is cut at the failure, and the tracker's keyframes and points take over after it, but only if they fit the sub-model's last stretch to within one keyframe step.
 
-On the night walk this found the failure at 74.3 s without being told, and the result matched the hand-corrected map to 2 cm median.
+On the night walk with ORB-SLAM3, this found the failure at 74.3 s without being told, and the result matched the hand-corrected map to 2 cm median.
+
+### The tracker
+
+`midnightslam/tracker.py` is a monocular keyframe tracker written for this project, so the pipeline doesn't depend on ORB-SLAM3:
+
+- **Initialisation:** essential matrix and triangulation once tracks have moved 40 px.
+- **Tracking:** KLT tracks matched to map points, then PnP RANSAC with LM refinement.
+- **Re-finding points:** map points that lost their track are re-attached by projecting them and matching ORB descriptors.
+- **Keyframes:** triangulated against the keyframe where each track started. Points under 1.5° of parallax are used for tracking but kept out of optimisation until a later keyframe gives them more parallax.
+- **Optimisation:** sliding-window bundle adjustment (8 keyframes, Huber loss, sparse Jacobian), plus one full pass per map at the end.
+- **Tracking loss:** the map is closed and a new one starts.
+
+It writes the same files as ORB-SLAM3, so the two can be swapped in the config. Compared with COLMAP, aligned by a similarity transform (agreement between methods, not ground truth):
+
+| Clip | Tracker | Time tracked | Maps | Trajectory RMSE |
+|---|---|---|---|---|
+| 14 s sample | midnightSLAM v1 | 13.0 s | 1 | 23 cm (2.5 %) |
+| 14 s sample | ORB-SLAM3 | 13.9 s | 1 | 3 cm (0.3 %) |
+| Night walk, parking (34 m) | midnightSLAM v1 | 72 of 94 s overall | 16 | 3.2 m (9.5 %) |
+| Night walk, parking (38 m) | ORB-SLAM3 | 80 of 94 s overall | 3 | 7 cm (0.2 %) |
+
+Run `python -m midnightslam.bench WORKSPACE track orb` to reproduce the numbers. The gap is long-range consistency: ORB-SLAM3 matches each point across many more keyframes through its covisibility graph, so it drifts far less over long stretches. Planned next:
+
+1. A local map built from covisible keyframes, instead of only the latest window.
+2. Matching against several keyframes, for longer point observations.
+3. Relocalisation after tracking loss, instead of starting a new map.
+4. Loop closure with pose-graph optimisation.
+5. IMU preintegration.
+6. A C++ core with analytic Jacobians.
 
 ## Findings from the night walk
 
@@ -151,7 +180,7 @@ The repository has no raw footage. The `sample/` clip and `media/` come from the
 
 Built with assistance from [Claude](https://claude.ai) (Anthropic).
 
-Uses [COLMAP](https://colmap.github.io/) / [pycolmap](https://github.com/colmap/pycolmap), [ORB-SLAM3](https://github.com/UZ-SLAMLab/ORB_SLAM3), [OpenMVS](https://github.com/cdcseacave/openMVS), [Ultralytics YOLO](https://github.com/ultralytics/ultralytics), [open-image-models](https://github.com/ankandrew/open-image-models), [deface](https://github.com/ORB-HD/deface) and [three.js](https://threejs.org/).
+Uses [COLMAP](https://colmap.github.io/) / [pycolmap](https://github.com/colmap/pycolmap), [ORB-SLAM3](https://github.com/UZ-SLAMLab/ORB_SLAM3) (optional backend and benchmark), [OpenMVS](https://github.com/cdcseacave/openMVS), [Ultralytics YOLO](https://github.com/ultralytics/ultralytics), [open-image-models](https://github.com/ankandrew/open-image-models), [deface](https://github.com/ORB-HD/deface) and [three.js](https://threejs.org/).
 
 ## Licence
 

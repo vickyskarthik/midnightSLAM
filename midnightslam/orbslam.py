@@ -41,13 +41,12 @@ Viewer.ViewpointF: 500.0
 
 def available(cfg):
     c = cfg['orbslam']
-    ok = bool(c.get('binary') and c.get('vocabulary') and os.path.exists(c['binary']) and os.path.exists(c['vocabulary']))
-    return ok if c.get('enabled', 'auto') == 'auto' else bool(c['enabled']) and ok
+    return bool(c.get('binary') and c.get('vocabulary') and os.path.exists(c['binary']) and os.path.exists(c['vocabulary']))
 
 
 def run(ws, cfg, video):
     if not available(cfg):
-        log('orbslam', 'skipped (set orbslam.binary and orbslam.vocabulary to enable)'); return
+        log('track', 'ORB-SLAM3 not found: set orbslam.binary and orbslam.vocabulary'); return
     meta = ws.meta(); W, H = scaled_size(meta, cfg['dataset']['width'])
     f = json.load(open(ws.path('sfm', 'calib.json')))['focal_ratio_long'] * max(W, H)
     d = ws.path('orb', mkdir=True)
