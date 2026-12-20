@@ -1,8 +1,10 @@
 # Tracker preset for handheld indoor footage (tuned on TUM RGB-D fr1_xyz / desk / room against ground truth).
-# Lower trajectory error there than the default, but more, shorter maps on fr1_room,
-# and slightly worse on the outdoor night walk (parking stretch 1.3 % vs 0.7 %).
+# Lower error there than the default (fr1_xyz 1 map 5.1 cm, fr1_desk 9.2 cm), but fr1_room still drifts within its
+# longer maps until loop closure exists. The default stays tuned for the outdoor night walk.
 # Use with:  --config indoor   (or copy these lines into your own YAML)
 tracker:
   search_shi_tomasi: true   # look for lost map points at the same kind of corner they were described at
   strong_pnp_min: 15        # trust only well-triangulated points for pose whenever at least 15 are visible
   ba_weak_min_obs: 3        # refine low-parallax points in bundle adjustment once seen by 3 keyframes
+  local_map_every: 2        # every 2nd frame, match points of the covisible keyframes (longer observation chains)
+  kf_cull: 0.9              # drop keyframes whose points are 90 % seen by 3+ other keyframes

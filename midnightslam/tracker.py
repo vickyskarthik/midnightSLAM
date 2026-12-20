@@ -53,6 +53,7 @@ class Tracker:
         self.orb = cv2.ORB_create(2500, fastThreshold=8)
         self.lost = None; self.reloc_db = None; self.n_reloc = 0; self.reloc_s = cfg['tracker'].get('relocalise_s', 2.0); self.reloc_min = cfg["tracker"].get("relocalise_min_inliers", 30)
         self.reloc_speed = cfg['tracker'].get('relocalise_max_speed', 3.0); self.reloc_turn = cfg['tracker'].get('relocalise_max_turn_dps', 90.0)
+        self.lm_every = cfg['tracker'].get('local_map_every', 0); self.n_lm = 0; self.n_cull = 0
         self.bridge_s = cfg['tracker'].get('bridge_s', 1.0); self.n_bridge = 0; self.last_ok_t = -1e9
         self.cfg_t = cfg['tracker']; self.reloc_log = []; self.tri_px = cfg['tracker'].get('triangulation_px', 2.0)
 
@@ -118,7 +119,13 @@ class Tracker:
     def pnp(self):
         sel = [k for k, d in enumerate(self.ids) if d in self.m.pts]
         strong = [k for k in sel if self.ids[k] not in self.m.weak]
-        if len(strong) >= self.strong_pnp: sel = strong          # low-parallax depths are biased: avoid them when possible
+        if len(strong) >= self.strong_pnp and len(strong) < len(sel) and self.cfg_t.get('pnp_weak_fallback', True):
+            if self.pnp_sel(strong): return True                # low-parallax depths are biased: avoid them when possible,
+            return self.pnp_sel(sel)                            # but they still pin down rotation in fast turns
+        if len(strong) >= self.strong_pnp: sel = strong
+        return self.pnp_sel(sel)
+
+    def pnp_sel(self, sel):
         self.why = 'few-corr'
         if len(sel) < self.min_inl: return False
         obj = np.array([self.m.pts[self.ids[k]] for k in sel]); img = self.pts[sel].astype(np.float64)
@@ -183,6 +190,7 @@ class Tracker:
         self.index_obs(k)
         if self.ground_w > 0: self.fit_ground(k)
         self.local_ba()
+        if self.cfg_t.get('kf_cull', 0): self.cull_keyframes(k)
         self.since_kf = 0; self.n_at_kf = sum(1 for d in self.ids if d in mp.pts)
 
     # ---------------------------------------------------------------- descriptors and map-point search
@@ -208,10 +216,12 @@ class Tracker:
             d = pos.get((round(float(x), 2), round(float(y), 2)))
             if d is not None: self.m.desc[int(tid)] = d
 
-    def search_map(self, g, radius=12, max_dist=55):
-        """Re-attach map points that lost their KLT track: project them, match ORB descriptors nearby."""
+    def search_map(self, g, radius=12, max_dist=55, only=None):
+        """Re-attach map points that lost their KLT track: project them, match ORB descriptors nearby.
+        only: restrict the search to these point ids (e.g. the local map)."""
         mp = self.m; tracked = set(self.ids.tolist())
-        cand = [d for d in mp.pts if d not in tracked and d in mp.desc]
+        pool = mp.pts if only is None else only
+        cand = [d for d in pool if d in mp.pts and d not in tracked and d in mp.desc]
         if not cand: return 0
         X = np.array([mp.pts[d] for d in cand]); uv, z = self.proj(self.R, self.tv, X)
         vis = (z > 0.05) & (uv[:, 0] > 4) & (uv[:, 0] < self.W - 4) & (uv[:, 1] > 4) & (uv[:, 1] < self.H - 4)
@@ -353,6 +363,36 @@ class Tracker:
     def index_obs(self, k):
         for d in self.m.kfs[k]['obs']: self.m.pobs.setdefault(d, []).append(k)
 
+    # ---------------------------------------------------------------- keyframe culling
+    def cull_keyframes(self, k):
+        """Drop keyframes that add nothing: when nearly all of a keyframe's points are seen by at least three
+        other keyframes, it only shortens the baseline inside the optimisation window (ORB-SLAM style)."""
+        mp = self.m; share = self.cfg_t.get('kf_cull', 0.9)
+        local, _ = self.covisible(k, self.window, 0)
+        for j in local:
+            if j <= 0 or j >= k - 1 or mp.kfs[j].get('culled'): continue
+            pts = [d for d in mp.kfs[j]['obs'] if d in mp.pts and d not in mp.weak]
+            if len(pts) < 20: continue
+            red = sum(1 for d in pts if sum(1 for q in mp.pobs.get(d, ()) if q != j) >= 3)
+            if red >= share * len(pts):
+                mp.kfs[j]['culled'] = True; self.n_cull += 1
+                for d in mp.kfs[j]['obs']:
+                    if d in mp.pobs and j in mp.pobs[d]: mp.pobs[d].remove(j)
+
+    # ---------------------------------------------------------------- local-map tracking
+    def track_local_map(self, g):
+        """Every few frames: project the points of the keyframes that share most with the latest one and match
+        them by descriptor, so each map point keeps being observed for as long as it stays in view; then
+        refine the pose with the larger set."""
+        mp = self.m; k = len(mp.kfs) - 1
+        local, fixed = self.covisible(k, self.cfg_t.get('local_map_kfs', 15), 0)
+        ids = {d for j in list(local) + list(fixed) for d in mp.kfs[j]['obs'] if d in mp.pts and d not in mp.weak}
+        R0, t0, p0, i0 = self.R.copy(), self.tv.copy(), self.pts.copy(), self.ids.copy()
+        n = self.search_map(g, only=ids, radius=self.cfg_t.get('local_map_radius', 8))
+        self.n_lm += n
+        if n >= 10 and not self.pnp():                       # keep the previous solution if refinement fails
+            self.R, self.tv, self.pts, self.ids = R0, t0, p0, i0
+
     # ---------------------------------------------------------------- bridging thin-map stretches
     def bridge(self, g):
         """PnP failed for lack of map points (common when walking straight ahead: far points have too little
@@ -459,6 +499,8 @@ class Tracker:
         else:
             ok = self.pnp() or (self.search_map(g) and self.pnp())
             if ok: self.last_ok_t = t
+            if ok and self.lm_every and fi % self.lm_every == 0:
+                self.track_local_map(g)
             if not ok and self.bridge(g):
                 pass
             elif not ok:
@@ -470,6 +512,18 @@ class Tracker:
             elif self.need_kf():
                 self.add_kf(fi, t, g)
         self.prev = g
+
+
+def compact(mp):
+    """Remove culled keyframes for good and renumber the rest."""
+    keep = [i for i, kf in enumerate(mp.kfs) if not kf.get('culled')]
+    if len(keep) == len(mp.kfs): return
+    new = {o: n for n, o in enumerate(keep)}; nxt = np.searchsorted(keep, np.arange(len(mp.kfs)))
+    mp.kfs = [mp.kfs[i] for i in keep]
+    mp.first = {d: int(min(nxt[f], len(keep) - 1)) for d, f in mp.first.items()}
+    mp.pobs = {}
+    for k, kf in enumerate(mp.kfs):
+        for d in kf['obs']: mp.pobs.setdefault(d, []).append(k)
 
 
 def umeyama(A, B):
@@ -571,6 +625,7 @@ def track_frames(gray_frames, times, K, W, H, cfg):
     tr = Tracker(K, W, H, cfg)
     for fi, g in enumerate(gray_frames):
         tr.step(fi, times[fi], g)
+    for mp in tr.maps: compact(mp)
     if cfg['tracker'].get('merge_maps', True):        # offline: join maps that see the same scene across a gap
         maps = [mp for mp in tr.maps if len(mp.kfs) >= 5]; out = maps[:1]
         for mp in maps[1:]:

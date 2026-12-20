@@ -40,6 +40,11 @@ tracker:
   search_shi_tomasi: false # also search lost map points at Shi-Tomasi corners (on in the indoor preset)
   strong_pnp_min: 40      # use only well-triangulated points for pose when at least this many are visible
   ba_weak_min_obs: 0      # refine low-parallax points in BA once seen by this many keyframes (0 = never)
+  pnp_weak_fallback: true # if pose from well-triangulated points fails, retry with all points (fast turns)
+  local_map_every: 0      # every N frames, match points of the covisible keyframes into the frame (0 = off)
+  local_map_kfs: 15       # ...from this many covisible keyframes
+  local_map_radius: 8     # ...within this many pixels of their projection
+  kf_cull: 0              # drop keyframes whose points are this share seen by 3+ other keyframes (0 = off)
   kf_min_frames: 3        # keyframe spacing: at least this many frames apart (6 is better on TUM RGB-D, worse on the night walk)
   kf_max_frames: 20       # ...and at most this many
   kf_track_ratio: 0.75    # new keyframe when tracked map points fall below this share of the last keyframe's
