@@ -1,0 +1,46 @@
+# midnightSLAM default configuration. Copy it, change what you need and pass it with --config.
+
+camera:
+  height_m: 1.4            # phone height above the ground while walking; sets the metric scale
+  focal_guess_ratio: 0.94  # focal length / long image side, used until self-calibration replaces it
+
+dataset:
+  width: 540               # width of the exported grayscale frames (height keeps the aspect ratio)
+
+vo:
+  max_features: 900
+  keyframe_parallax_px: 30
+
+sfm:
+  width: 720               # keyframe width for structure from motion
+  max_features: 4000
+  overlap: 12              # sequential matching window
+  min_images: 20           # sub-models with fewer registered images are ignored
+
+orbslam:
+  enabled: auto            # auto = run if binary and vocabulary are found
+  binary: null             # path to ORB_SLAM3/Examples/Monocular/mono_euroc (built with third_party/build_orbslam3.sh)
+  vocabulary: null         # path to ORB_SLAM3/Vocabulary/ORBvoc.txt
+
+stitch:
+  failure_check: true      # find and cut stretches where a sub-model lost registration
+  default_speed_mps: 1.2   # used only if no sub-model has a usable ground plane
+
+dense:
+  enabled: auto            # auto = run if OpenMVS binaries are found
+  openmvs_bin: null        # folder with InterfaceCOLMAP and DensifyPointCloud
+  resolution_level: 1
+  max_distance_m: 30       # drop dense points further than this from the path
+
+privacy:
+  enabled: false           # faces / people / number plates; needs ultralytics, open-image-models, deface
+  window_frames: 6
+
+render:
+  title: "Night walk - 3D mapping from a handheld phone"
+  subtitle: "Phone held in hand, no gimbal  |  metric scale  |  faces and number plates blurred"
+  live_dense_points: 800000
+  outro: true
+
+viewer:
+  max_points: 400000

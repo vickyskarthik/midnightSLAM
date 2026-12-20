@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Parking dense 3D map</title>
-<meta name="claude:search" content="An interactive dense 3D point cloud of a stilt-parking area under an apartment block, reconstructed on CPU from phone video with multi-view stereo. Orbit and zoom, switch between a 3D and top-down view, colour points by camera colour or height, and toggle the camera path. Dark point-cloud viewer with a small control panel, like a photogrammetry or lidar scan viewer.">
+<title>midnightSLAM 3D map</title>
+<meta name="claude:search" content="An interactive 3D point cloud reconstructed on CPU from a handheld phone video. Orbit and zoom, switch between a 3D and top-down view, colour points by camera colour or height, and toggle the camera path. Dark point-cloud viewer with a small control panel, like a photogrammetry or lidar scan viewer.">
 <style>
   :root{color-scheme:dark;--bg:#0f1113;--panel:rgba(18,20,23,.88);--fg:#e9e9e7;--mute:#9b9ea2;--acc:#ff6b4a}
   html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
@@ -27,8 +27,8 @@
 <body>
 <canvas id="c"></canvas>
 <div class="hud">
-  <h1>Parking section — dense 3D map</h1>
-  <div class="sub" id="stats">Multi-view stereo (OpenMVS, CPU) on 95 anonymised keyframes · metric scale approx.</div>
+  <h1 id="ttl">3D map</h1>
+  <div class="sub" id="stats">Loading…</div>
   <div class="row">
     <button id="mRgb" class="on">Colour: camera</button>
     <button id="mH">Colour: height</button>
@@ -62,7 +62,7 @@ const n = D.n, q = new Uint16Array(b64(D.pos).buffer), rgb8 = b64(D.col), tr = n
 const pos = new Float32Array(n*3);
 for (let i = 0; i < n*3; i++) pos[i] = q[i] * D.scale + D.offset[i % 3];
 $('load').remove();
-$('stats').textContent = `${n.toLocaleString()} of 669,376 points shown · multi-view stereo (OpenMVS, CPU) on 95 anonymised keyframes · metric scale approx.`;
+$('stats').textContent = `${n.toLocaleString()} of ${D.total.toLocaleString()} points shown · ${D.path_m} m walked · scale approximate`; $('ttl').textContent = D.title || '3D map';
 
 const renderer = new THREE.WebGLRenderer({canvas: $('c'), antialias: true});
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));

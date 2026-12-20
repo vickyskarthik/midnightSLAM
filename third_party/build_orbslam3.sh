@@ -34,6 +34,15 @@ void System::SaveAllMapsKeyFrames(const string &prefix)
     for (size_t i = 0; i < vpMaps.size(); ++i) {
         if (vpMaps[i]->KeyFramesInMap() < 2) continue;
         SaveKeyFrameTrajectoryEuRoC(prefix + "_map" + to_string(i) + ".txt", vpMaps[i]);
+        ofstream f(prefix + "_map" + to_string(i) + "_points.txt");   // map points: ref-keyframe time [s], x y z, observations
+        f << fixed << setprecision(6);
+        for (MapPoint* pMP : vpMaps[i]->GetAllMapPoints()) {
+            if (!pMP || pMP->isBad()) continue;
+            Eigen::Vector3f p = pMP->GetWorldPos();
+            KeyFrame* pRef = pMP->GetReferenceKeyFrame();
+            f << (pRef ? pRef->mTimeStamp : 0.0) << " " << p(0) << " " << p(1) << " " << p(2) << " " << pMP->Observations() << "\n";
+        }
+        f.close();
     }
 }
 }

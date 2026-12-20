@@ -7,12 +7,13 @@
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)
 ![Compute](https://img.shields.io/badge/compute-CPU%20only-success.svg)
+[![Live 3D viewer](https://img.shields.io/badge/live-3D%20viewer-ff6b4a.svg)](https://vickyskarthik.github.io/midnightSLAM/)
 
 <img src="media/demo.gif" alt="Camera view, top-down trajectory and live 3D map, side by side" width="900">
 
 <sub>Camera view (faces and number plates blurred) · trajectory and sparse map · live 3D map</sub>
 
-[**▶ Watch the full demo video**](media/midnightslam_demo.mp4)
+[**▶ Watch the full demo**](media/midnightslam_demo.mp4) · [**🌐 Explore the map in your browser**](https://vickyskarthik.github.io/midnightSLAM/) · [**Try the 14 s sample**](#quick-start)
 
 </div>
 
@@ -20,7 +21,7 @@
 
 ## What it is
 
-I recorded a 94-second walk on my phone and turned it into a camera trajectory, a dense 3D map and a demo render. The phone was held in hand at night, with no stabiliser and no motion sensors. Everything runs offline on a CPU.
+One command turns a phone video into a camera trajectory, a dense 3D map, a demo video and a web viewer. The night walk shown here was a 94-second recording: the phone was held in hand, with no stabiliser and no motion sensors, and everything runs on a CPU.
 
 <table>
 <tr>
@@ -31,6 +32,35 @@ I recorded a 94-second walk on my phone and turned it into a camera trajectory, 
 </tr>
 </table>
 
+## Quick start
+
+```bash
+git clone https://github.com/vickyskarthik/midnightSLAM && cd midnightSLAM
+pip install -e .                                   # needs ffmpeg on PATH
+midnightslam run sample/parking_14s.mp4 --out runs/sample --config sample/sample.yaml
+```
+
+This takes under a minute on a laptop CPU and writes:
+
+| Output | Path |
+|---|---|
+| Demo video (three panels + final orbit) | `runs/sample/render/demo.mp4` |
+| Web viewer (`python -m http.server -d runs/sample/viewer`) | `runs/sample/viewer/index.html` |
+| Top-down map | `runs/sample/map/topdown.png` |
+| Trajectory (TUM format, metres) | `runs/sample/map/trajectory_tum.txt` |
+| Sparse map | `runs/sample/map/sparse_map.ply` |
+| What happened: sub-models, gaps, detected failures | `runs/sample/map/summary.json` |
+| Dataset for other SLAM tools (EuRoC / TUM) | `runs/sample/dataset/` |
+
+ORB-SLAM3 and dense reconstruction are optional. Build them with `third_party/build_orbslam3.sh` and `third_party/build_openmvs.sh`, then set their paths in the config.
+
+For your own video:
+
+```bash
+midnightslam config > my.yaml                      # edit camera height, privacy, tool paths, titles
+midnightslam run my_walk.mp4 --out runs/my_walk --config my.yaml
+```
+
 ## Gallery
 
 <table>
@@ -39,7 +69,7 @@ I recorded a 94-second walk on my phone and turned it into a camera trajectory, 
 <td width="50%"><img src="media/topdown_map.png" alt="Top-down map coloured by height"><br><sub><b>Top-down map:</b> sparse points coloured by height, with the camera path</sub></td>
 </tr>
 <tr>
-<td><img src="media/live_3d.jpg" alt="Live 3D view of the parking section"><br><sub><b>Live 3D view:</b> the dense parking section, with the camera model showing the live frame</sub></td>
+<td><img src="media/live_3d.jpg" alt="Live 3D view of the parking section"><br><sub><b>Live 3D view:</b> dense parking section, with the camera model showing the live frame</sub></td>
 <td><img src="media/camera_view.jpg" alt="Camera frame with tracked points"><br><sub><b>Camera view:</b> the same moment, with tracked points</sub></td>
 </tr>
 </table>
@@ -50,42 +80,53 @@ I recorded a 94-second walk on my phone and turned it into a camera trajectory, 
 
 ```mermaid
 flowchart LR
-    A[Phone video] --> B[Quality check<br/>blur, light, features]
-    B --> C[Visual odometry<br/>keyframes]
-    C --> D[Structure from motion<br/>COLMAP]
-    C --> E[ORB-SLAM3<br/>cross-check]
-    D --> F[Map stitching<br/>levelling, scale, gap bridging]
-    E --> F
-    F --> G[Dense MVS<br/>OpenMVS]
-    A --> H[Privacy<br/>faces, people, plates]
-    G --> I[Demo render<br/>+ web viewers]
-    H --> I
+    A[Phone video] --> P[Privacy<br/>faces, people, plates]
+    P --> V[Visual odometry]
+    V --> S[Structure from motion<br/>self-calibration]
+    S --> V2[Odometry again<br/>calibrated focal]
+    V2 --> O[ORB-SLAM3<br/>optional]
+    V2 --> M[Stitching<br/>failure check, level, scale]
+    O --> M
+    M --> D[Dense MVS<br/>optional]
+    M --> R[Demo render<br/>+ web viewer]
+    D --> R
 ```
 
-| Step | Script | What it does |
-|---|---|---|
-| 1. Data check | `analysis/an.py` | per-frame brightness, blur, feature counts, tracking, loop-closure check |
-| 2. Dataset export | `analysis/export.py` | upright grayscale frames + EuRoC / TUM timestamp lists |
-| 3. Visual odometry | `odometry/vo2.py` | keyframe monocular VO, ground-plane scale, planar motion |
-| 4. Structure from motion | `mapping/sfm.py` | COLMAP sub-models on the keyframes, self-calibrated intrinsics |
-| 5. ORB-SLAM3 | `third_party/build_orbslam3.sh` | monocular cross-check, saves every Atlas map with its map points |
-| 6. Map stitching | `mapping/merge_map3.py` | levels and scales each segment (1.4 m camera-height prior), splices ORB-SLAM3 where COLMAP lost registration, bridges gaps with VO |
-| 7. Top-down map | `mapping/map_png.py` | PNG map coloured by height |
-| 8. Dense reconstruction | `dense/` + `third_party/build_openmvs.sh` | OpenMVS on undistorted keyframes, moved into the stitched world frame |
-| 9. Privacy | `privacy/` | plate / face / person detection, padded over time, pixelated |
-| 10. Demo render | `render/render_demo.py` | 1080p three-panel video + final orbit |
-| 11. Web viewers | `viewer/` | three.js point-cloud pages |
+`midnightslam steps` lists the steps. Each one writes to its own folder and is skipped if its output already exists; use `--force` to rerun, or `--from stitch` / `--steps render,viewer` for part of the pipeline.
 
-## Findings
+| Step | What it does |
+|---|---|
+| `ingest` | reads frame timestamps, size and recording time from the video |
+| `privacy` | blurs faces, people and number plates; every later step uses the blurred frames (optional) |
+| `export` | upright grayscale frames as a EuRoC / TUM dataset |
+| `vo` | keyframe monocular visual odometry: tracking, essential matrix, ground-plane scale |
+| `sfm` | COLMAP on the keyframes, self-calibrating the focal length and lens distortion |
+| `vo2` | visual odometry again with the calibrated focal length |
+| `orbslam` | ORB-SLAM3 monocular run, used as a cross-check and to fill failures (optional) |
+| `stitch` | finds where a sub-model lost registration, levels each one on the ground, scales it from the camera height, and joins them, bridging gaps with odometry |
+| `topdown` | top-down map image |
+| `dense` | OpenMVS multi-view stereo per sub-model, moved into the shared map frame (optional) |
+| `render` | 1080p three-panel demo video with a final orbit |
+| `viewer` | three.js web viewer of the map |
+
+### Failure detection
+
+A reconstruction can lose registration without reporting it: the path jumps, stretches or freezes while you keep walking. `stitch` compares each sub-model's camera speed with the odometry's. A jump, a freeze, or a 2-second mismatch flags a failure. When ORB-SLAM3 covers the stretch, it decides which side drifted:
+
+- If ORB-SLAM3 agrees with the sub-model, the odometry was wrong and the sub-model is kept.
+- Otherwise the sub-model is cut at the failure, and ORB-SLAM3's keyframes and points take over after it.
+
+On the night walk this found the failure at 74.3 s without being told, and the result matched the hand-corrected map to 2 cm median.
+
+## Findings from the night walk
 
 - **Where both trackers worked, they agreed.** COLMAP and ORB-SLAM3 match to about 8 cm after alignment on the overlapping segments. That's agreement between methods, not ground-truth accuracy.
-- **Both broke in the same places: the two darkest turns.** There's little texture, and the camera mostly rotates, so the images alone can't pin down the motion.
-- **COLMAP mis-registered the last ~20 s.** ORB-SLAM3 tracked that stretch, so the map uses ORB-SLAM3 there.
-- **Scale is approximate.** It comes from an assumed 1.4 m camera height; the three segments independently give walking speeds of 1.05–1.10 m/s.
+- **Both broke in the same places: the two darkest turns.** There's little texture there, and the camera mostly rotates, so the images alone can't pin down the motion.
+- **Scale is approximate.** It comes from an assumed 1.4 m camera height (`camera.height_m`). The three segments independently give walking speeds of 1.07–1.10 m/s.
 
 ## Recording kit
 
-`kit/` has everything for a better second recording, with the phone's IMU:
+`kit/` has everything for a better recording, with the phone's IMU:
 
 | File | Purpose |
 |---|---|
@@ -95,37 +136,22 @@ flowchart LR
 | `imu_cam_check.py` | camera–IMU time offset and rotation from the data |
 | `orbslam3_*.yaml`, `ORBSLAM3_NOTES.md` | ORB-SLAM3 configs and build notes |
 
-## Getting started
+## Limitations
 
-```bash
-pip install -r requirements.txt                 # numpy, opencv, pycolmap, ultralytics, ...
-bash third_party/build_orbslam3.sh ~/orb         # optional: ORB-SLAM3 (headless)
-bash third_party/build_openmvs.sh                # optional: OpenMVS (CPU)
-export NW_ROOT=~/nightwalk                       # workspace for data and outputs
-```
-
-The scripts were written for one recording and are run step by step, in the order of the table above. Paths come from `NW_ROOT`:
-
-```
-$NW_ROOT/vid/in.mp4, vid/ts.csv          source video and per-frame timestamps
-$NW_ROOT/work/                           dataset, VO output, stitched map, dense clouds, renders
-$NW_ROOT/map/                            COLMAP keyframes and sub-models
-$NW_ROOT/orbrun/                         ORB-SLAM3 outputs
-$NW_ROOT/dense*/                         OpenMVS working folders
-$NW_ROOT/priv/                           detector weights and detections
-```
-
-The recording epoch and a few segment-specific frame numbers are hard-coded for this recording.
+- **Monocular, no IMU:** scale comes from the camera-height prior, and the motion model assumes the phone is held upright on level ground.
+- **No loop closure:** sub-models are joined in time order, so drift is not corrected when you revisit a place.
+- **Portrait framing:** the demo layout is designed for portrait video. Landscape works, letterboxed.
+- **Spot-check the privacy step:** review `privacy/detections.json` and the output before sharing.
 
 ## Data and privacy
 
-No raw video, frames, detections or map data are in this repository. The media in `media/` comes from the anonymised video, with faces, people and number plates blurred. Anything made from a new recording should go through `privacy/` before it's shared.
+The repository has no raw footage. The `sample/` clip and `media/` come from the anonymised video, with faces, people and number plates blurred. Buildings and the layout of the place are still recognisable.
 
 ## Acknowledgements
 
-Built with assistance from [Claude](https://claude.ai) (Anthropic). Claude helped design the pipeline, write and debug the code, run the experiments, and produce the renders and this documentation.
+Built with assistance from [Claude](https://claude.ai) (Anthropic).
 
-Uses [COLMAP](https://colmap.github.io/), [ORB-SLAM3](https://github.com/UZ-SLAMLab/ORB_SLAM3), [OpenMVS](https://github.com/cdcseacave/openMVS), [Ultralytics YOLO](https://github.com/ultralytics/ultralytics), [open-image-models](https://github.com/ankandrew/open-image-models), [deface](https://github.com/ORB-HD/deface) and [three.js](https://threejs.org/).
+Uses [COLMAP](https://colmap.github.io/) / [pycolmap](https://github.com/colmap/pycolmap), [ORB-SLAM3](https://github.com/UZ-SLAMLab/ORB_SLAM3), [OpenMVS](https://github.com/cdcseacave/openMVS), [Ultralytics YOLO](https://github.com/ultralytics/ultralytics), [open-image-models](https://github.com/ankandrew/open-image-models), [deface](https://github.com/ORB-HD/deface) and [three.js](https://threejs.org/).
 
 ## Licence
 

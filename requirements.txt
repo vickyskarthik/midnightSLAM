@@ -1,9 +1,10 @@
 numpy
 opencv-python
 scipy
-matplotlib
-pycolmap
+pyyaml
+pycolmap>=3.10
 plyfile
+# optional, for the privacy step
 ultralytics
 open-image-models
 deface

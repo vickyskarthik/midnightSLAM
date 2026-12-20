@@ -6,7 +6,7 @@
 - `-std=c++11` -> `-std=c++14`; `find_package(OpenCV 4.4)` -> `find_package(OpenCV 4)`; `-march=native` removed.
 - Viewer disabled in `mono_euroc.cc` / `mono_inertial_euroc.cc` (last `System(...)` argument `true` -> `false`).
 
-Save-all-maps patch (applied by the script; shown here for reference):
+Save-all-maps patch (applied by the script; it also writes each map's points to `*_mapN_points.txt`, which `midnightslam` uses for splicing). Keyframe part, for reference:
 
 ```cpp
 // include/System.h, after SaveKeyFrameTrajectoryEuRoC(const string&, Map*)

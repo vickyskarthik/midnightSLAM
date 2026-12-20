@@ -1,0 +1,10 @@
+# Settings for the 14 s sample clip (already anonymised, so the privacy step stays off).
+# Point the two optional tools at your builds to enable them, or leave them null to skip.
+render:
+  title: "midnightSLAM sample - 14 s in a parking garage"
+  subtitle: "Phone held in hand, no gimbal  |  night-time  |  faces and number plates blurred"
+orbslam:
+  binary: null        # e.g. ~/orb/ORB_SLAM3/Examples/Monocular/mono_euroc
+  vocabulary: null    # e.g. ~/orb/ORB_SLAM3/Vocabulary/ORBvoc.txt
+dense:
+  openmvs_bin: null   # e.g. ~/mvs/build/bin

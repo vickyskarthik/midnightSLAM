@@ -16,3 +16,8 @@ __pycache__/
 # README media is allowed
 !media/
 !media/**
+!docs/
+!docs/**
+!sample/
+!sample/**
+*.egg-info/
