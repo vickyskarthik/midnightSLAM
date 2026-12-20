@@ -168,16 +168,27 @@ python -m midnightslam.dataset_bench ~/data/MH_01_easy --width 640 --compare orb
 
 TUM camera intrinsics and distortion are built in and picked from the folder name; EuRoC's are read from `sensor.yaml`. `--compare` scores another trajectory (TUM format) the same way, for example ORB-SLAM3's output on the same sequence. Ground-height scale correction is off by default here, because these cameras aren't held at a steady height looking forward.
 
+Results on three TUM RGB-D sequences (640x480, handheld; ATE after similarity alignment, per map; ORB-SLAM3 monocular with its stock `TUM1.yaml`, run on the same machine):
+
+| Sequence | Length | midnightSLAM (default) | midnightSLAM, `kf_min_frames: 6` | ORB-SLAM3 |
+|---|---|---|---|---|
+| fr1_xyz | 27 s | 2 maps: 9.3 cm, 2.6 cm | 1 map: 4.7 cm | 1 map: 0.7-1.0 cm (3 runs) |
+| fr1_desk | 20 s | 3 maps: 26.7, 2.3, 50.2 cm | 4 maps: 2.0, 26.5, 2.6, 20.1 cm | 1 map: 2.3 cm |
+| fr1_room | 45 s | 4 maps: 52, 43, 29, 22 cm | 9 maps: 3.6-53.7 cm | 3 maps: 9.4, 12.5, 0.4 cm |
+
+So against ground truth, ORB-SLAM3 is roughly 5-10x more accurate and keeps maps far longer. The main failure is monocular scale drift: on fr1_xyz the first map's scale shrinks steadily to 0.44 of the truth by 10 s, and then tracking breaks. Spacing keyframes further apart (`kf_min_frames: 6`) helps the TUM sequences but hurts the night walk (parking 0.7 % → 1.3 %, 11 maps), so the default stays at 3. The keyframe rules are configurable: `kf_min_frames`, `kf_max_frames`, `kf_track_ratio`, `kf_min_tracked`, `kf_parallax_px`.
+
 #### Tests
 
 `pytest tests` runs geometry unit tests and a full end-to-end run on the sample clip (about a minute). CI runs both on every push.
 
 Planned next:
 
-1. Loop closure with pose-graph optimisation, tested on a walk that returns to its start.
-2. Fewer tracking losses in forward motion: low-parallax points as bearing-only constraints inside bundle adjustment (simple essential-matrix bridging was tried and measured worse).
-3. IMU preintegration, which removes the scale problem outright.
-4. A C++ core with analytic Jacobians.
+1. Keep map points alive across many keyframes (longer observation chains are what hold ORB-SLAM3's scale), and pick the keyframe spacing from the motion rather than a fixed frame count.
+2. Loop closure with pose-graph optimisation, tested on a walk that returns to its start.
+3. Fewer tracking losses in forward motion: low-parallax points as bearing-only constraints inside bundle adjustment (simple essential-matrix bridging was tried and measured worse).
+4. IMU preintegration, which removes the scale problem outright.
+5. A C++ core with analytic Jacobians.
 
 ## Findings from the night walk
 

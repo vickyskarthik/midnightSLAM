@@ -143,10 +143,12 @@ class Tracker:
 
     def need_kf(self):
         self.since_kf += 1
-        if self.since_kf < 3: return False
+        if self.since_kf < self.cfg_t.get('kf_min_frames', 3): return False
         last = self.m.kfs[-1]['obs']; com = [k for k, d in enumerate(self.ids) if d in last]
         par = np.median(np.linalg.norm(self.pts[com] - np.array([last[self.ids[k]] for k in com]), axis=1)) if com else 99
-        return self.n_track < 0.75 * self.n_at_kf or self.n_track < 120 or par > 25 or self.since_kf > 20
+        c = self.cfg_t
+        return (self.n_track < c.get('kf_track_ratio', 0.75) * self.n_at_kf or self.n_track < c.get('kf_min_tracked', 120)
+                or par > c.get('kf_parallax_px', 25) or self.since_kf > c.get('kf_max_frames', 20))
 
     def add_kf(self, fi, t, g):
         mp = self.m; k = len(mp.kfs)

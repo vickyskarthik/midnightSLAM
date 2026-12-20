@@ -21,6 +21,7 @@ sed -i 's/find_package(OpenCV 4.4)/find_package(OpenCV 4)/' CMakeLists.txt
 sed -i 's/-march=native//g' CMakeLists.txt Thirdparty/*/CMakeLists.txt
 # headless examples
 sed -i 's/System::MONOCULAR, true)/System::MONOCULAR, false)/' Examples/Monocular/mono_euroc.cc
+sed -i 's/ORB_SLAM3::System::MONOCULAR,true)/ORB_SLAM3::System::MONOCULAR,false)/' Examples/Monocular/mono_tum.cc
 sed -i 's/System::IMU_MONOCULAR, true)/System::IMU_MONOCULAR, false)/' Examples/Monocular-Inertial/mono_inertial_euroc.cc
 # save every map in the Atlas (not only the biggest)
 if ! grep -q SaveAllMapsKeyFrames include/System.h; then
@@ -49,9 +50,10 @@ void System::SaveAllMapsKeyFrames(const string &prefix)
 CPP
   sed -i 's#    SLAM.SaveKeyFrameTrajectoryEuRoC(kf_file);#    SLAM.SaveKeyFrameTrajectoryEuRoC(kf_file);\n    SLAM.SaveAllMapsKeyFrames(kf_file);#' \
       Examples/Monocular/mono_euroc.cc Examples/Monocular-Inertial/mono_inertial_euroc.cc
+  sed -i 's#    SLAM.SaveKeyFrameTrajectoryTUM("KeyFrameTrajectory.txt");#    SLAM.SaveKeyFrameTrajectoryTUM("KeyFrameTrajectory.txt");\n    SLAM.SaveAllMapsKeyFrames("KeyFrameTrajectory.txt");#' Examples/Monocular/mono_tum.cc
 fi
 for d in DBoW2 g2o; do (cd Thirdparty/$d && mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j"$(nproc)"); done
 (cd Thirdparty/Sophus && mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF && make -j"$(nproc)") || true
 (cd Vocabulary && [ -f ORBvoc.txt ] || tar -xf ORBvoc.txt.tar.gz)
-mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j"$(nproc)" mono_euroc mono_inertial_euroc
+mkdir -p build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j"$(nproc)" mono_euroc mono_tum mono_inertial_euroc
 echo "Built: $ROOT/ORB_SLAM3/Examples/Monocular/mono_euroc and Monocular-Inertial/mono_inertial_euroc"
