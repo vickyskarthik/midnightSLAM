@@ -1,0 +1,45 @@
+%YAML:1.0
+#--------------------------------------------------------------------------------------------
+# ORB-SLAM3 MONOCULAR settings for the night-walk clip (no IMU) (EuRoC layout from
+# ocs_to_euroc.py, frames resized to 540 px wide, upright portrait).
+#
+# Intrinsics from COLMAP self-calibration (3 sub-models, focal 1144-1254 px at 720 wide).
+#--------------------------------------------------------------------------------------------
+File.version: "1.0"
+
+Camera.type: "PinHole"
+# --- REPLACE with calibrate_camera.py output (values below = COLMAP self-calibration of the
+#     night-walk phone at 540x960, stabilisation was ON there) ---
+Camera1.fx: 900.0
+Camera1.fy: 900.0
+Camera1.cx: 270.0
+Camera1.cy: 480.0
+Camera1.k1: 0.019
+Camera1.k2: 0.0
+Camera1.p1: 0.0
+Camera1.p2: 0.0
+
+Camera.width: 540
+Camera.height: 960
+Camera.fps: 27
+Camera.RGB: 0
+
+#--------------------------------------------------------------------------------------------
+# ORB features: more features + lower FAST thresholds help low-texture / low-light scenes
+#--------------------------------------------------------------------------------------------
+ORBextractor.nFeatures: 1500
+ORBextractor.scaleFactor: 1.2
+ORBextractor.nLevels: 8
+ORBextractor.iniThFAST: 15
+ORBextractor.minThFAST: 5
+
+Viewer.KeyFrameSize: 0.05
+Viewer.KeyFrameLineWidth: 1.0
+Viewer.GraphLineWidth: 0.9
+Viewer.PointSize: 2.0
+Viewer.CameraSize: 0.08
+Viewer.CameraLineWidth: 3.0
+Viewer.ViewpointX: 0.0
+Viewer.ViewpointY: -0.7
+Viewer.ViewpointZ: -3.5
+Viewer.ViewpointF: 500.0

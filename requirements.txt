@@ -1,0 +1,9 @@
+numpy
+opencv-python
+scipy
+matplotlib
+pycolmap
+plyfile
+ultralytics
+open-image-models
+deface
