@@ -59,6 +59,18 @@ tracker:
   global_ba: true          # full bundle adjustment of each map at the end (offline)
   global_ba_iters: 30
 
+imu:                       # visual-inertial step (vio): used only when an IMU recording comes with the video
+  recording: null          # OpenCamera Sensors prefix: <prefix>_gyro.csv, _accel.csv, _timestamps.csv (null = next to the video)
+  euroc: null              # or a ready EuRoC folder (mav0/cam0 + mav0/imu0)
+  binary: null             # ORB_SLAM3/Examples/Monocular-Inertial/mono_inertial_euroc (third_party/build_orbslam3.sh)
+  camera: null             # {fx, fy, cx, cy, k1, k2} from kit/calibrate_camera.py; null = COLMAP self-calibration
+  T_b_c: [[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0], [0, 0, 0, 1]]   # camera -> IMU; back camera, upright portrait phone
+  noise_gyro: 2.0e-3       # rad/s/sqrt(Hz)   conservative phone-MEMS values; raise x2-x5 if tracking is jumpy
+  noise_acc: 2.0e-2        # m/s^2/sqrt(Hz)
+  gyro_walk: 4.0e-5        # rad/s^2/sqrt(Hz)
+  acc_walk: 1.0e-3         # m/s^3/sqrt(Hz)
+  features: 1500
+
 orbslam:                   # only used with tracker.backend: orbslam3
   binary: null             # path to ORB_SLAM3/Examples/Monocular/mono_euroc (built with third_party/build_orbslam3.sh)
   vocabulary: null         # path to ORB_SLAM3/Vocabulary/ORBvoc.txt
@@ -66,6 +78,7 @@ orbslam:                   # only used with tracker.backend: orbslam3
 stitch:
   failure_check: true      # find and cut stretches where a sub-model lost registration
   default_speed_mps: 1.2   # used only if no sub-model has a usable ground plane
+  gravity_down: [0, 0, -1] # gravity direction in the visual-inertial world frame (ORB-SLAM3: -z)
 
 dense:
   enabled: auto            # auto = run if OpenMVS binaries are found

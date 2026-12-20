@@ -168,6 +168,46 @@ def level_and_scale(m, cam_h, rng):
     if s is not None: m['P'] *= s; m['C'] *= s
 
 
+def imu_level_and_scale(m, T, vios, down, R_bc=None, min_cams=10, max_rel=0.05, max_spread_deg=5.0):
+    """Scale and level a sub-model from a visual-inertial trajectory (metric, gravity-aligned).
+
+    Rotation: each overlapping camera gives R(world <- model) = R_wb(t) R_bc R_mc^T, from the VIO body attitude,
+    the camera->IMU rotation and COLMAP's camera rotation; their average works even for a straight walk, where
+    positions alone leave the roll about the path undetermined. Their spread checks R_bc. Scale: least squares on
+    the camera centres with that rotation fixed. Returns a description, or None if no VIO map overlaps enough or
+    the fit is poor."""
+    from scipy.spatial.transform import Rotation as Rot, Slerp
+    R_bc = np.eye(3) if R_bc is None else np.asarray(R_bc, float)[:3, :3]
+    tc = T[m['ids']]; best = None
+    for v in vios:
+        ov = np.nonzero((tc >= v['t'][0]) & (tc <= v['t'][-1]))[0]
+        if len(ov) < min_cams: continue
+        Y = np.stack([np.interp(tc[ov], v['t'], v['P'][:, q]) for q in range(3)], 1); X = m['cs'][ov]
+        if 'q' in v and len(v['q']):
+            Rwb = Slerp(v['t'], Rot.from_quat(v['q']))(tc[ov]).as_matrix()
+            Rwm = Rot.from_matrix(np.array([Rwb[i] @ R_bc @ m['Rs'][j].T for i, j in enumerate(ov)]))
+            R = Rwm.mean().as_matrix()
+            spread = float(np.degrees(np.median((Rwm * Rot.from_matrix(R).inv()).magnitude())))
+            if spread > max_spread_deg: continue
+        else:                                                     # positions only (no attitude available)
+            mx_, my_ = X.mean(0), Y.mean(0); U, S, Vt = np.linalg.svd((Y - my_).T @ (X - mx_)); D = np.eye(3)
+            if np.linalg.det(U @ Vt) < 0: D[2, 2] = -1
+            R = U @ D @ Vt; spread = float('nan')
+        mx, my = X.mean(0), Y.mean(0); Xr = (X - mx) @ R.T
+        sc = float((Xr * (Y - my)).sum() / max((Xr ** 2).sum(), 1e-12))
+        if sc <= 0: continue
+        e = np.linalg.norm(Y - my - sc * Xr, axis=1); L_ = np.linalg.norm(np.diff(Y, axis=0), axis=1).sum()
+        rel = np.sqrt((e ** 2).mean()) / max(L_, 1e-6)
+        if rel <= max_rel and (best is None or len(ov) > best[0]): best = (len(ov), sc, R, rel, spread)
+    if best is None: return None
+    n, sc, R, rel, spread = best
+    nd = R.T @ np.asarray(down, float); nd /= np.linalg.norm(nd)     # gravity in the sub-model's frame
+    L = rot_to_y(nd); pts, cs, Rs = m['pts'], m['cs'], m['Rs']
+    m.update(L=L, P=(L @ pts.T).T * sc, C=(L @ cs.T).T * sc, R=np.array([L @ R_ for R_ in Rs]), s=sc,
+             how=f'IMU ({n} cameras, fit {100 * rel:.1f} % of path, attitude spread {spread:.1f} deg)')
+    return m['how']
+
+
 def run(ws, cfg, video):
     meta = ws.meta(); vo = json.load(open(ws.path('vo', 'vo.json')))
     Cvo = np.array(vo['C']); yvo = np.array(vo['yaw']); T = np.array(vo['t']); N = len(T); vdist = np.array(vo['dist'])
@@ -178,6 +218,8 @@ def run(ws, cfg, video):
     backend = cfg['tracker']['backend']
     orbs = orb_maps(ws, meta['epoch'], 'track' if backend == 'own' else 'orb') if backend != 'none' else []
     tname = 'the tracker' if backend == 'own' else 'ORB-SLAM3'
+    vios = orb_maps(ws, meta['epoch'], 'vio') if os.path.isdir(ws.path('vio')) else []
+    if vios: log('stitch', f'{len(vios)} visual-inertial map(s): scale and gravity from the IMU where they overlap')
     report = []
     for j, m in enumerate(raw):
         m['cut_frame'] = None
@@ -204,7 +246,8 @@ def run(ws, cfg, video):
                 else:
                     msg += '; the rest is bridged with VO'
                 log('stitch', msg); report.append(dict(model=m['k'], cut_time=float(T[cf]), orb_splice=sp is not None))
-        level_and_scale(m, cam_h, rng)
+        if not (vios and imu_level_and_scale(m, T, vios, cfg['stitch'].get('gravity_down', [0, 0, -1]), cfg['imu']['T_b_c'])):
+            level_and_scale(m, cam_h, rng)
 
     def speed(m):
         return np.sum(np.linalg.norm(np.diff(m['C'][:, [0, 2]], axis=0), axis=1)) / (T[m['ids'][-1]] - T[m['ids'][0]])

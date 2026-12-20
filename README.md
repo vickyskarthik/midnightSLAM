@@ -196,13 +196,25 @@ Planned next, in this order. Each change is accepted only if it beats the run-to
 
 1. Keep map points alive: oriented multi-scale descriptors, drop single bad observations instead of whole points, multi-view triangulation, point fusion, motion-only BA, and re-anchoring when keyframes are culled.
 2. Loop closure on top of that (see the `loop-closure-wip` branch).
-3. IMU preintegration, which removes the scale problem outright.
+3. Validate the IMU path (above) on TUM-VI and on a phone recording.
 
 ## Findings from the night walk
 
 - **Where both trackers worked, they agreed.** COLMAP and ORB-SLAM3 match to about 8 cm after alignment on the overlapping segments. That's agreement between methods, not ground-truth accuracy.
 - **Both broke in the same places: the two darkest turns.** There's little texture there, and the camera mostly rotates, so the images alone can't pin down the motion.
 - **Scale is approximate.** It comes from an assumed 1.4 m camera height (`camera.height_m`). The three segments independently give walking speeds of 1.07–1.10 m/s.
+
+## Using the phone's IMU
+
+A single camera can't measure scale, and that's the tracker's main failure (see the benchmarks above). The phone's IMU measures it directly. If an [OpenCamera Sensors](https://github.com/MobileRoboticsSkoltech/OpenCamera-Sensors) recording comes with the video (`VID_gyro.csv`, `VID_accel.csv` and `VID_timestamps.csv` next to `VID.mp4`), `midnightslam run VID.mp4` adds a `vio` step:
+
+1. converts the recording to EuRoC layout (frames on the IMU clock);
+2. runs ORB-SLAM3 monocular-inertial (`imu.binary`: `mono_inertial_euroc`, built by `third_party/build_orbslam3.sh`);
+3. maps its keyframes back onto the video timeline.
+
+The stitch step then takes scale and gravity from that metric trajectory wherever it overlaps a COLMAP sub-model, instead of assuming a 1.4 m camera height. The rotation between the two is averaged from the camera and IMU attitudes rather than fitted from positions, so it also works on a straight walk. The spread of those per-camera estimates checks the camera-to-IMU rotation (`imu.T_b_c`): a sub-model is not levelled from the IMU if they disagree by more than 5°. Without an IMU recording, the step is skipped and nothing changes.
+
+Status: the conversion and levelling are covered by tests with synthetic data. This hasn't yet been run on a real phone recording with IMU, or on a public camera+IMU dataset with ground truth.
 
 ## Recording kit
 

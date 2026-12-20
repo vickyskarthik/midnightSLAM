@@ -19,6 +19,7 @@ STEPS = [
     ('sfm', 'sfm', 'sfm/calib.json', 'structure from motion on the keyframes, self-calibration'),
     ('vo2', 'vo', 'vo/.calibrated', 'visual odometry again with the calibrated focal length'),
     ('track', 'track', 'track/.done', 'keyframe tracker (own, or ORB-SLAM3): cross-check and gap filling'),
+    ('vio', 'vio', 'vio/.done', 'visual-inertial tracking when a phone IMU recording comes with the video (optional)'),
     ('stitch', 'stitch', 'map/map.npz', 'failure check, levelling, scale, stitching into one map'),
     ('topdown', 'topdown', 'map/topdown.png', 'top-down map image'),
     ('dense', 'dense', 'dense/.done', 'dense reconstruction per sub-model (optional)'),
@@ -69,5 +70,6 @@ def main(argv=None):
         if name == 'vo2': open(ws.path('vo', '.calibrated'), 'w').write('1')
         if name == 'dense': open(ws.path('dense', '.done'), 'w').write('1')
         if name == 'track': open(ws.path('track', '.done'), 'w').write('1')
+        if name == 'vio': os.makedirs(ws.path('vio'), exist_ok=True); open(ws.path('vio', '.done'), 'w').write('1')
         print(f'[{name}] {time.time() - t0:.0f} s', flush=True)
     print(f'done in {time.time() - t_all:.0f} s - outputs in {ws.root}')

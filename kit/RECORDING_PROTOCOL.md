@@ -47,19 +47,31 @@ rotation directly, and the estimator uses it instead of trying to remove it.
 
 ## 3. Processing
 
+Copy `DCIM/OpenCamera/<date>/` from the phone. Check camera-IMU sync and rotation once per phone:
+
 ```bash
-# copy DCIM/OpenCamera/<date>/ from the phone, then:
+python3 ocs_to_euroc.py --video VID.mp4 --gyro VID_gyro.csv --accel VID_accel.csv --frames VID_timestamps.csv --out check --width 540
+python3 imu_cam_check.py check --fx <fx> --fy <fy> --cx <cx> --cy <cy>
+#  -> time offset (should be within a few ms) and camera->IMU rotation (~diag(1,-1,-1))
+```
+
+Then keep the three CSVs next to the video with the same name stem and run:
+
+```bash
+midnightslam run VID.mp4 --out walk2 --config my.yaml
+```
+
+`my.yaml` needs `imu.binary` and `orbslam.vocabulary` (ORB-SLAM3 paths). Add `imu.camera` from `calibrate_camera.py`, and `imu.T_b_c` if `imu_cam_check.py` finds a different camera-to-IMU rotation. The `vio` step converts the recording, runs ORB-SLAM3 monocular-inertial and hands its metric, gravity-aligned trajectory to the stitch step.
+
+To run ORB-SLAM3 by hand instead:
+
+```bash
 python3 ocs_to_euroc.py --video VID.mp4 --gyro VID_gyro.csv --accel VID_accel.csv \
     --frames VID_timestamps.csv --out walk2 --width 540
-python3 imu_cam_check.py walk2 --fx <fx> --fy <fy> --cx <cx> --cy <cy>
-#  -> time offset (should be within a few ms) and camera->IMU rotation (~diag(1,-1,-1))
-#  edit orbslam3_phone_mono_inertial.yaml with the calibration + T_b_c1, then:
+# edit orbslam3_phone_mono_inertial.yaml with the calibration + T_b_c1, then:
 ./Examples/Monocular-Inertial/mono_inertial_euroc Vocabulary/ORBvoc.txt \
     orbslam3_phone_mono_inertial.yaml walk2 walk2/times.txt walk2_vio
 ```
-
-Outputs `f_walk2_vio.txt` (all frames) and `kf_walk2_vio.txt` (keyframes) in TUM format, metric scale,
-gravity-aligned. Compare runs with `evo_traj tum ... --plot`.
 
 ## Why each step matters
 
