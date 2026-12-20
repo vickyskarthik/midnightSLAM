@@ -52,6 +52,8 @@ class Tracker:
         self.R = np.eye(3); self.tv = np.zeros(3); self.since_kf = 0; self.n_at_kf = 0
         self.orb = cv2.ORB_create(2500, fastThreshold=8)
         self.lost = None; self.reloc_db = None; self.n_reloc = 0; self.reloc_s = cfg['tracker'].get('relocalise_s', 2.0); self.reloc_min = cfg["tracker"].get("relocalise_min_inliers", 30)
+        self.reloc_speed = cfg['tracker'].get('relocalise_max_speed', 3.0); self.reloc_turn = cfg['tracker'].get('relocalise_max_turn_dps', 90.0)
+        self.cfg_t = cfg['tracker']; self.reloc_log = []; self.tri_px = cfg['tracker'].get('triangulation_px', 2.0)
 
     # ---------------------------------------------------------------- features
     def detect(self, g):
@@ -107,7 +109,7 @@ class Tracker:
         u1, z1 = self.proj(R1, t1, X); u2, z2 = self.proj(R2, t2, X)
         c1, c2 = -R1.T @ t1, -R2.T @ t2; r1, r2 = X - c1, X - c2
         ang = np.degrees(np.arccos(np.clip(np.sum(r1 * r2, 1) / (np.linalg.norm(r1, axis=1) * np.linalg.norm(r2, axis=1) + 1e-12), -1, 1)))
-        good = (z1 > 0) & (z2 > 0) & (np.linalg.norm(u1 - a, axis=1) < 2) & (np.linalg.norm(u2 - b, axis=1) < 2) & (ang > min_angle)
+        good = (z1 > 0) & (z2 > 0) & (np.linalg.norm(u1 - a, axis=1) < self.tri_px) & (np.linalg.norm(u2 - b, axis=1) < self.tri_px) & (ang > min_angle)
         self.last_angle = ang
         return X, good
 
@@ -342,6 +344,24 @@ class Tracker:
         for d in self.m.kfs[k]['obs']: self.m.pobs.setdefault(d, []).append(k)
 
     # ---------------------------------------------------------------- relocalisation
+    def motion_state(self, mp, t):
+        """Last pose and recent speed (map units per second) of a map, used to check a relocalisation."""
+        kf = mp.kfs[-1]; C = np.array([-k['R'].T @ k['tv'] for k in mp.kfs[-8:]]); ts = np.array([k['t'] for k in mp.kfs[-8:]])
+        v = np.linalg.norm(C[-1] - C[0]) / max(ts[-1] - ts[0], 1e-3) if len(C) > 1 else 0.0
+        return dict(C=C[-1], R=kf['R'], t=kf['t'], v=v)
+
+    def reloc_plausible(self, R, tv, t):
+        """A relocalised pose must be reachable from the last good one: within a few times the recent speed
+        over the gap, and turned by no more than a hand can turn the phone in that time."""
+        st = getattr(self, 'lost_state', None)
+        if st is None or st['v'] <= 0: return True
+        dt = max(t - st['t'], 0.1); C = -R.T @ tv
+        dist = np.linalg.norm(C - st['C']); lim = st['v'] * (self.reloc_speed * dt + 0.5)
+        ang = np.degrees(np.arccos(np.clip((np.trace(R @ st['R'].T) - 1) / 2, -1, 1)))
+        ok = dist <= lim and ang <= 30 + self.reloc_turn * dt
+        self.reloc_log.append((round(t, 2), round(dist / max(st['v'] * dt, 1e-6), 2), round(ang, 1), ok))
+        return ok
+
     def relocalise(self, g):
         """Find the lost map again: match ORB features of this frame against its map points' descriptors,
         then PnP RANSAC. On success tracking continues in the same map."""
@@ -362,7 +382,9 @@ class Tracker:
                                              flags=cv2.SOLVEPNP_EPNP)
         if not ok or inl is None or len(inl) < self.reloc_min: return False
         inl = inl[:, 0]; rv, tv = cv2.solvePnPRefineLM(obj[inl], img[inl], self.K, None, rv, tv)
-        self.R, self.tv = cv2.Rodrigues(rv)[0], tv[:, 0]
+        R = cv2.Rodrigues(rv)[0]
+        if not self.reloc_plausible(R, tv[:, 0], self.t_now): return False
+        self.R, self.tv = R, tv[:, 0]
         tids = np.array([ids[good[i].trainIdx] for i in inl]); uv = img[inl].astype(np.float32)
         _, first = np.unique(tids, return_index=True)
         self.pts, self.ids = uv[first], tids[first]
@@ -374,6 +396,7 @@ class Tracker:
 
     # ---------------------------------------------------------------- main step
     def step(self, fi, t, g):
+        self.t_now = t
         self.track(g); self.prev_g = g
         if self.m is None and self.lost is not None:
             if t > self.lost[1]: self.lost = None; self.reloc_db = None
@@ -388,12 +411,84 @@ class Tracker:
                 self.detect(g)
         else:
             if not self.pnp() and not (self.search_map(g) and self.pnp()):
-                if self.reloc_s > 0: self.lost = (self.m, t + self.reloc_s); self.reloc_db = None
+                if self.reloc_s > 0:
+                    self.lost = (self.m, t + self.reloc_s); self.reloc_db = None
+                    self.lost_state = self.motion_state(self.m, t)
                 self.m = None; self.pts = np.zeros((0, 2), np.float32); self.ids = np.zeros(0, int)
                 self.detect(g); self.ref = (fi, t, dict(zip(self.ids.tolist(), self.pts)))
             elif self.need_kf():
                 self.add_kf(fi, t, g)
         self.prev = g
+
+
+def umeyama(A, B):
+    """Similarity (s, R, t) with A ~ s R B + t."""
+    ma, mb = A.mean(0), B.mean(0); a, b = A - ma, B - mb
+    U, S, Vt = np.linalg.svd(a.T @ b / len(A)); D = np.eye(3)
+    if np.linalg.det(U @ Vt) < 0: D[2, 2] = -1
+    R = U @ D @ Vt; s = np.trace(np.diag(S) @ D) / max((b ** 2).sum() / len(A), 1e-12)
+    return s, R, ma - s * R @ mb
+
+
+def merge_maps(A, B, n_kf=15, min_inliers=20, max_gap_s=5.0, rng=np.random.default_rng(0)):
+    """Join map B onto the end of map A when they see the same scene around the gap between them: match ORB
+    descriptors of points seen at the end of A and the start of B, estimate the similarity between them with
+    RANSAC, check that the joined path is continuous, then move B into A's frame and fuse the shared points.
+    Returns a short description of the merge, or None."""
+    gap = B.kfs[0]['t'] - A.kfs[-1]['t']
+    if gap > max_gap_s: return None
+    def pts_of(mp, kfs):
+        ids = {d for k in kfs for d in mp.kfs[k]['obs'] if d in mp.pts and d in mp.desc and d not in mp.weak}
+        ids = sorted(ids); return np.array(ids), np.array([mp.desc[d] for d in ids]) if ids else None
+    ia, da = pts_of(A, range(max(0, len(A.kfs) - n_kf), len(A.kfs))); ib, db = pts_of(B, range(min(n_kf, len(B.kfs))))
+    if da is None or db is None: return None
+    pos_a = {int(d): j for j, d in enumerate(ia)}
+    pairs = [(i, pos_a[int(d)]) for i, d in enumerate(ib) if int(d) in pos_a]          # tracks that lived through the loss
+    used = {i for i, _ in pairs}
+    pairs += [(m[0].queryIdx, m[0].trainIdx) for m in cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(db, da, k=2)
+              if len(m) == 2 and m[0].queryIdx not in used and ia[m[0].trainIdx] != ib[m[0].queryIdx]
+              and m[0].distance < 50 and m[0].distance < 0.75 * m[1].distance]
+    if len(pairs) < min_inliers: return None
+    XB = np.array([B.pts[ib[i]] for i, _ in pairs]); XA = np.array([A.pts[ia[j]] for _, j in pairs])
+    CA = -A.kfs[-1]['R'].T @ A.kfs[-1]['tv']; tau = 0.03 * np.median(np.linalg.norm(XA - CA, axis=1))
+    best = None
+    for _ in range(400):
+        sel = rng.choice(len(pairs), 3, replace=False)
+        sc, R, t = umeyama(XA[sel], XB[sel])
+        if not np.isfinite(sc) or sc <= 0: continue
+        inl = np.linalg.norm(XA - (sc * XB @ R.T + t), axis=1) < tau
+        if best is None or inl.sum() > best.sum(): best = inl
+    if best is None or best.sum() < min_inliers or best.mean() < 0.3: return None
+    sc, R, t = umeyama(XA[best], XB[best])
+    inl = np.linalg.norm(XA - (sc * XB @ R.T + t), axis=1) < tau
+    if inl.sum() < min_inliers: return None
+    # continuity: B's first camera, moved into A, must be where A could have reached during the gap
+    C = np.array([-k['R'].T @ k['tv'] for k in A.kfs[-8:]]); ts = np.array([k['t'] for k in A.kfs[-8:]])
+    v = np.linalg.norm(C[-1] - C[0]) / max(ts[-1] - ts[0], 1e-3)
+    CB0 = sc * R @ (-B.kfs[0]['R'].T @ B.kfs[0]['tv']) + t
+    if np.linalg.norm(CB0 - CA) > v * (3.0 * gap + 1.0): return None
+    # move B into A's frame and append it
+    off = len(A.kfs); ren = {int(ib[pairs[i][0]]): int(ia[pairs[i][1]]) for i in np.nonzero(inl)[0]}
+    shared = {int(d) for d in B.pts if int(d) in A.pts} - set(ren)       # same id but not confirmed: keep B's copy apart
+    nid = max(max(A.pts, default=0), max(B.pts, default=0)) + 10**7
+    for j, d in enumerate(sorted(shared)): ren[d] = nid + j
+    for k in B.kfs:
+        Rn = k['R'] @ R.T; k['tv'] = sc * k['tv'] - Rn @ t; k['R'] = Rn
+        k['obs'] = {ren.get(d, d): uv for d, uv in k['obs'].items()}
+        A.kfs.append(k)
+    fused = {d for d, a in ren.items() if a in A.pts}
+    for d, x in B.pts.items():
+        if d in fused: continue
+        nd = ren.get(d, d); A.pts[nd] = sc * R @ x + t
+        if d in B.weak: A.weak.add(nd)
+    for d, f in B.first.items():
+        if d not in fused: A.first[ren.get(d, d)] = f + off
+    for d, ds in B.desc.items():
+        A.desc[ren.get(d, d)] = ds
+    A.pobs = {}
+    for k, kf in enumerate(A.kfs):
+        for d in kf['obs']: A.pobs.setdefault(d, []).append(k)
+    return f"{inl.sum()} shared points, gap {gap:.1f} s, scale x{sc:.2f}"
 
 
 def scale_correct(tr, mp, smooth=7):
@@ -405,8 +500,12 @@ def scale_correct(tr, mp, smooth=7):
     ks = [k for k in range(len(mp.kfs)) if 'gnd' in mp.kfs[k]]
     if len(ks) < max(8, len(mp.kfs) // 5): return None
     h = np.array([mp.kfs[k]['gnd'][1] for k in ks])
+    gate = tr.cfg_t.get('scale_height_gate', 0) or np.inf; med = np.median(h)
+    keep = (h > med / gate) & (h < gate * med)                          # optionally drop outlying ground fits
+    if keep.sum() < max(8, len(mp.kfs) // 5): return None
+    ks = [k for k, o in zip(ks, keep) if o]; h = h[keep]
     hs = np.array([np.median(h[max(0, i - smooth // 2): i + smooth // 2 + 1]) for i in range(len(h))])
-    s = np.interp(np.arange(len(mp.kfs)), ks, np.median(hs) / hs)
+    s = np.clip(np.interp(np.arange(len(mp.kfs)), ks, np.median(hs) / hs), 1 / (tr.cfg_t.get('scale_clip', 0) or np.inf), tr.cfg_t.get('scale_clip', 0) or np.inf)
     C = np.array([-k['R'].T @ k['tv'] for k in mp.kfs]); Cn = C.copy()
     for k in range(1, len(C)): Cn[k] = Cn[k - 1] + 0.5 * (s[k] + s[k - 1]) * (C[k] - C[k - 1])
     for k, kf in enumerate(mp.kfs): kf['tv'] = -kf['R'] @ Cn[k]
@@ -415,13 +514,19 @@ def scale_correct(tr, mp, smooth=7):
     return float(s.max() / s.min())
 
 
-def run(ws, cfg, video):
-    meta = ws.meta(); T = ws.times(); W, H = scaled_size(meta, cfg['dataset']['width'])
-    f = json.load(open(ws.path('sfm', 'calib.json')))['focal_ratio_long'] * max(W, H)
-    K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]])
+def track_frames(gray_frames, times, K, W, H, cfg):
+    """Track a sequence of grayscale frames and run the offline steps (map merging, global BA, scale correction).
+    Returns the Tracker; its .maps hold the result."""
     tr = Tracker(K, W, H, cfg)
-    for fi, g in enumerate(frames(video, W, H, gray=True)):
-        tr.step(fi, T[fi], g)
+    for fi, g in enumerate(gray_frames):
+        tr.step(fi, times[fi], g)
+    if cfg['tracker'].get('merge_maps', True):        # offline: join maps that see the same scene across a gap
+        maps = [mp for mp in tr.maps if len(mp.kfs) >= 5]; out = maps[:1]
+        for mp in maps[1:]:
+            r = merge_maps(out[-1], mp)
+            if r: log('track', f"merged map at {mp.kfs[0]['t']:.1f} s into the previous one: {r}")
+            else: out.append(mp)
+        tr.maps = out
     if cfg['tracker'].get('global_ba', True):         # offline: one full bundle adjustment per map
         import time
         for mp in tr.maps:
@@ -433,6 +538,14 @@ def run(ws, cfg, video):
             if len(mp.kfs) >= 5:
                 r = scale_correct(tr, mp)
                 if r: log('track', f"scale correction from ground height: {mp.kfs[0]['t']:.1f}-{mp.kfs[-1]['t']:.1f} s, range x{r:.2f}")
+    return tr
+
+
+def run(ws, cfg, video):
+    meta = ws.meta(); T = ws.times(); W, H = scaled_size(meta, cfg['dataset']['width'])
+    f = json.load(open(ws.path('sfm', 'calib.json')))['focal_ratio_long'] * max(W, H)
+    K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]])
+    tr = track_frames(frames(video, W, H, gray=True), T, K, W, H, cfg)
     d = ws.path('track', mkdir=True); kept = 0; ep = meta['epoch']
     for old in __import__('glob').glob(ws.path('track', 'kf_run*')): __import__('os').remove(old)
     for mp in tr.maps:
@@ -451,4 +564,6 @@ def run(ws, cfg, video):
         log('track', f"map {kept}: {mp.kfs[0]['t']:.1f}-{mp.kfs[-1]['t']:.1f} s, {len(mp.kfs)} keyframes, {len(mp.pts)} points")
         kept += 1
     cov = sum(mp.kfs[-1]['t'] - mp.kfs[0]['t'] for mp in tr.maps if len(mp.kfs) >= 5)
-    log('track', f'{kept} map(s), tracked {cov:.1f} of {T[-1]:.1f} s, {tr.n_reloc} relocalisation(s)')
+    log('track', f'{kept} map(s), tracked {cov:.1f} of {T[-1]:.1f} s, {tr.n_reloc} relocalisation(s), {sum(1 for r in tr.reloc_log if not r[3])} rejected')
+    with open(ws.path('track', 'reloc_log.txt'), 'w') as fh:
+        for r in tr.reloc_log: fh.write('%.2f dist/expected=%.2f turn=%.1f %s\n' % r)

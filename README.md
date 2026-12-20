@@ -4,6 +4,7 @@
 
 **3D mapping from a handheld phone video: at night, no gimbal, CPU only**
 
+[![CI](https://github.com/vickyskarthik/midnightSLAM/actions/workflows/ci.yml/badge.svg)](https://github.com/vickyskarthik/midnightSLAM/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)
 ![Compute](https://img.shields.io/badge/compute-CPU%20only-success.svg)
@@ -125,29 +126,55 @@ On the night walk with ORB-SLAM3, this found the failure at 74.3 s without being
 - **Initialisation:** essential matrix and triangulation once tracks have moved 40 px.
 - **Tracking:** KLT tracks matched to map points, then PnP RANSAC with LM refinement.
 - **Re-finding points:** map points that lost their track are re-attached by projecting them and matching ORB descriptors.
-- **Keyframes:** triangulated against the keyframe where each track started. Points under 1.5° of parallax are used for tracking but kept out of optimisation until a later keyframe gives them more parallax.
+- **Keyframes:** triangulated against the keyframe where each track started (3 px reprojection gate). Points under 1.5° of parallax are used for tracking but kept out of optimisation until a later keyframe gives them more parallax.
 - **Optimisation:** local bundle adjustment over the 10 keyframes that share the most points with the newest one, with 10 more held fixed as anchors (Huber loss, sparse Jacobian), plus one full pass per map at the end. Corners are refined to subpixel accuracy when a keyframe is added.
+- **Tracking loss:** for 2 s the tracker tries to relocalise, matching ORB descriptors of the current frame against the lost map and solving PnP. A relocalised pose is accepted only if it's reachable from the last good one, given the recent walking speed and how fast a hand can turn the phone. Otherwise a new map starts.
+- **Map merging:** after tracking, neighbouring maps that share points are joined with a similarity transform found by RANSAC.
 - **Scale correction:** a single camera can't measure scale, so it slowly drifts. After tracking, a ground plane is fitted under each keyframe and the trajectory is rescaled so the camera height above the ground stays constant (the phone was held at a steady height).
-- **Tracking loss:** for 2 s the tracker tries to relocalise, matching ORB descriptors of the current frame against the lost map and solving PnP. If that fails, a new map starts.
 
 It writes the same files as ORB-SLAM3, so the two can be swapped in the config. Compared with COLMAP, aligned by a similarity transform (agreement between methods, not ground truth):
 
 | Clip | Tracker | Time tracked | Maps | Trajectory RMSE |
 |---|---|---|---|---|
 | 14 s sample | midnightSLAM v1 | 13.0 s | 1 | 23 cm (2.5 %) |
-| 14 s sample | midnightSLAM v2 | 13.0 s | 1 | 13 cm (1.4 %) |
+| 14 s sample | midnightSLAM v3 | 13.0 s | 1 | 11 cm (1.2 %) |
 | 14 s sample | ORB-SLAM3 | 13.9 s | 1 | 3 cm (0.3 %) |
 | Night walk, parking (34 m) | midnightSLAM v1 | 72 of 94 s overall | 16 | 3.2 m (9.5 %) |
-| Night walk, parking (42 m) | midnightSLAM v2 | 90 of 94 s overall | 8 | 0.9 m (2.1 %) |
-| Night walk, start (15 m) | midnightSLAM v2 | | | 1.9 m (12.5 %) |
+| Night walk, parking (42 m) | midnightSLAM v3 | 83 of 94 s overall | 9 | 29 cm (0.7 %) |
+| Night walk, start (7 m) | midnightSLAM v3 | | | 22 cm (3.3 %) |
+| Night walk, 65-74 s (10 m) | midnightSLAM v3 | | | 34 cm (3.3 %) |
 | Night walk, parking (38 m) | ORB-SLAM3 | 80 of 94 s overall | 3 | 7 cm (0.2 %) |
 
-What moved the numbers in v2, measured on the night walk: relocalisation (25 maps → 8, once map and frame descriptors were computed the same way), and ground-height scale correction (parking stretch 6.0 % → 0.9 % before relocalisation joined it into a longer map). Covisibility BA and a ground-height term inside BA did not help on their own; the latter is off by default (`ground_weight: 0`).
+What moved the numbers, measured on the night walk:
 
-Run `python -m midnightslam.bench WORKSPACE track orb` to reproduce the numbers. ORB-SLAM3 is still far more consistent over long stretches. Planned next:
+- **Triangulation gate, 2 px → 3 px:** the biggest single gain. A quarter of new points were being rejected, which starved the map of points, so tracking kept failing. Parking error fell from 2.1 % to 0.7 %, and the start of the walk from 12.5 % to 3.3 %. Sensitivity to the guessed focal length also dropped: across focal ratios 0.86-0.98, sample errors now range 10-18 cm instead of 18-62 cm.
+- **Relocalisation:** 25 maps → 8-9.
+- **Ground-height scale correction:** on the last 19 s, error against ORB-SLAM3 is 4.4 %, against 16 % without it.
+- **What didn't help:** covisibility BA on its own, a ground-height term inside BA (`ground_weight`, off), discarding or clipping large scale corrections (`scale_height_gate`, `scale_clip`, off), more features, and a lower PnP inlier threshold.
+- **Map merging doesn't fire on this walk.** Tracking is lost exactly when the map has run out of points, so neighbouring maps share almost no structure. The stitch step still bridges those gaps using ground height and motion.
+- **Loop closure isn't implemented yet.** The walk never returns within 11 m of an earlier spot, so it couldn't be tested here.
 
-1. Check relocalised poses before accepting them (the start of the walk rejoins with a scale jump).
-2. Loop closure with pose-graph optimisation.
+Run `python -m midnightslam.bench WORKSPACE track orb` to reproduce the numbers.
+
+#### Benchmark on public datasets (ground truth)
+
+`midnightslam.dataset_bench` runs the tracker on a TUM RGB-D or EuRoC MAV sequence. It reports absolute trajectory error after similarity alignment (the usual measure for a single camera) and how much of the sequence was tracked:
+
+```bash
+python -m midnightslam.dataset_bench ~/data/rgbd_dataset_freiburg1_xyz
+python -m midnightslam.dataset_bench ~/data/MH_01_easy --width 640 --compare orbslam3_MH01.txt --out mh01.json
+```
+
+TUM camera intrinsics and distortion are built in and picked from the folder name; EuRoC's are read from `sensor.yaml`. `--compare` scores another trajectory (TUM format) the same way, for example ORB-SLAM3's output on the same sequence. Ground-height scale correction is off by default here, because these cameras aren't held at a steady height looking forward.
+
+#### Tests
+
+`pytest tests` runs geometry unit tests and a full end-to-end run on the sample clip (about a minute). CI runs both on every push.
+
+Planned next:
+
+1. Loop closure with pose-graph optimisation, tested on a walk that returns to its start.
+2. Fewer tracking losses in forward motion: keep low-parallax points as bearing-only constraints.
 3. IMU preintegration, which removes the scale problem outright.
 4. A C++ core with analytic Jacobians.
 

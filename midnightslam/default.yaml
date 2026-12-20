@@ -29,8 +29,14 @@ tracker:
   init_parallax_px: 40      # median track motion needed before initialising a map
   ground_weight: 0.0       # ground-height term inside bundle adjustment (experimental; 0 = off)
   scale_correction: true   # after tracking, rescale so the camera height above the ground stays constant
+  scale_height_gate: 0     # optionally ignore ground fits more than this factor from the median (0 = off)
+  scale_clip: 0            # optionally limit the per-keyframe rescale factor (0 = off)
   relocalise_s: 2.0        # after tracking loss, try to find the lost map again for this long (0 = off)
   relocalise_min_inliers: 30  # PnP inliers needed to accept a relocalisation
+  relocalise_max_speed: 3.0   # a relocalised pose may be at most this many times the recent speed away
+  relocalise_max_turn_dps: 90 # ...and turned at most 30 deg plus this many deg per second of gap
+  merge_maps: true         # after tracking, join maps that see the same scene across a gap
+  triangulation_px: 3.0    # reprojection gate when triangulating new points
   global_ba: true          # full bundle adjustment of each map at the end (offline)
   global_ba_iters: 30
 
