@@ -12,3 +12,7 @@ workspace/
 *.pt
 *.onnx
 __pycache__/
+
+# README media is allowed
+!media/
+!media/**
