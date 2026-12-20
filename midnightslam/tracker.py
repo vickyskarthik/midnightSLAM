@@ -166,6 +166,7 @@ class Tracker:
             self.pts[ok] = p1[ok]
         self.search_map(g)
         mp.kfs.append(dict(fi=fi, t=t, R=self.R.copy(), tv=self.tv.copy(), obs=dict(zip(self.ids.tolist(), self.pts))))
+        if self.cfg_t.get('place_recognition', False): mp.kfs[-1]['img'] = g      # kept for place recognition
         groups = {}
         for tid in self.ids:
             tid = int(tid)
@@ -535,27 +536,30 @@ def umeyama(A, B):
     return s, R, ma - s * R @ mb
 
 
-def merge_maps(A, B, n_kf=15, min_inliers=20, max_gap_s=5.0, rng=np.random.default_rng(0)):
-    """Join map B onto the end of map A when they see the same scene around the gap between them: match ORB
-    descriptors of points seen at the end of A and the start of B, estimate the similarity between them with
-    RANSAC, check that the joined path is continuous, then move B into A's frame and fuse the shared points.
-    Returns a short description of the merge, or None."""
-    gap = B.kfs[0]['t'] - A.kfs[-1]['t']
-    if gap > max_gap_s: return None
-    def pts_of(mp, kfs):
-        ids = {d for k in kfs for d in mp.kfs[k]['obs'] if d in mp.pts and d in mp.desc and d not in mp.weak}
-        ids = sorted(ids); return np.array(ids), np.array([mp.desc[d] for d in ids]) if ids else None
-    ia, da = pts_of(A, range(max(0, len(A.kfs) - n_kf), len(A.kfs))); ib, db = pts_of(B, range(min(n_kf, len(B.kfs))))
+def _pts_of(mp, kfs):
+    ids = sorted({d for k in kfs for d in mp.kfs[k]['obs'] if d in mp.pts and d in mp.desc and d not in mp.weak})
+    return np.array(ids, int), (np.array([mp.desc[d] for d in ids]) if ids else None)
+
+
+def sim3_match(A, kfa, B, kfb, min_inliers=20, same_ids=True, rng=None):
+    """Similarity taking map B's frame into map A's, from points seen by keyframes kfa (of A) and kfb (of B):
+    shared track ids and ORB descriptor matches, then RANSAC on the 3D points.
+    Returns (scale, R, t, {B id: A id} for inliers) or None."""
+    rng = rng or np.random.default_rng(0)
+    ia, da = _pts_of(A, kfa); ib, db = _pts_of(B, kfb)
     if da is None or db is None: return None
-    pos_a = {int(d): j for j, d in enumerate(ia)}
-    pairs = [(i, pos_a[int(d)]) for i, d in enumerate(ib) if int(d) in pos_a]          # tracks that lived through the loss
+    pairs = []
+    if same_ids:                                                         # tracks that lived through a loss
+        pos_a = {int(d): j for j, d in enumerate(ia)}
+        pairs = [(i, pos_a[int(d)]) for i, d in enumerate(ib) if int(d) in pos_a]
     used = {i for i, _ in pairs}
     pairs += [(m[0].queryIdx, m[0].trainIdx) for m in cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(db, da, k=2)
               if len(m) == 2 and m[0].queryIdx not in used and ia[m[0].trainIdx] != ib[m[0].queryIdx]
               and m[0].distance < 50 and m[0].distance < 0.75 * m[1].distance]
     if len(pairs) < min_inliers: return None
     XB = np.array([B.pts[ib[i]] for i, _ in pairs]); XA = np.array([A.pts[ia[j]] for _, j in pairs])
-    CA = -A.kfs[-1]['R'].T @ A.kfs[-1]['tv']; tau = 0.03 * np.median(np.linalg.norm(XA - CA, axis=1))
+    ka = list(kfa)[len(list(kfa)) // 2]
+    CA = -A.kfs[ka]['R'].T @ A.kfs[ka]['tv']; tau = 0.03 * np.median(np.linalg.norm(XA - CA, axis=1))
     best = None
     for _ in range(400):
         sel = rng.choice(len(pairs), 3, replace=False)
@@ -567,13 +571,12 @@ def merge_maps(A, B, n_kf=15, min_inliers=20, max_gap_s=5.0, rng=np.random.defau
     sc, R, t = umeyama(XA[best], XB[best])
     inl = np.linalg.norm(XA - (sc * XB @ R.T + t), axis=1) < tau
     if inl.sum() < min_inliers: return None
-    # continuity: B's first camera, moved into A, must be where A could have reached during the gap
-    C = np.array([-k['R'].T @ k['tv'] for k in A.kfs[-8:]]); ts = np.array([k['t'] for k in A.kfs[-8:]])
-    v = np.linalg.norm(C[-1] - C[0]) / max(ts[-1] - ts[0], 1e-3)
-    CB0 = sc * R @ (-B.kfs[0]['R'].T @ B.kfs[0]['tv']) + t
-    if np.linalg.norm(CB0 - CA) > v * (3.0 * gap + 1.0): return None
-    # move B into A's frame and append it
-    off = len(A.kfs); ren = {int(ib[pairs[i][0]]): int(ia[pairs[i][1]]) for i in np.nonzero(inl)[0]}
+    return sc, R, t, {int(ib[pairs[i][0]]): int(ia[pairs[i][1]]) for i in np.nonzero(inl)[0]}
+
+
+def apply_merge(A, B, sc, R, t, ren):
+    """Move map B into A's frame (X_A = sc R X_B + t), append its keyframes and fuse the matched points."""
+    off = len(A.kfs); ren = dict(ren)
     shared = {int(d) for d in B.pts if int(d) in A.pts} - set(ren)       # same id but not confirmed: keep B's copy apart
     nid = max(max(A.pts, default=0), max(B.pts, default=0)) + 10**7
     for j, d in enumerate(sorted(shared)): ren[d] = nid + j
@@ -593,7 +596,146 @@ def merge_maps(A, B, n_kf=15, min_inliers=20, max_gap_s=5.0, rng=np.random.defau
     A.pobs = {}
     for k, kf in enumerate(A.kfs):
         for d in kf['obs']: A.pobs.setdefault(d, []).append(k)
-    return f"{inl.sum()} shared points, gap {gap:.1f} s, scale x{sc:.2f}"
+    return len(fused)
+
+
+def merge_maps(A, B, n_kf=15, min_inliers=20, max_gap_s=5.0):
+    """Join map B onto the end of map A when they see the same scene around the gap between them, and the joined
+    path is continuous. Returns a short description of the merge, or None."""
+    gap = B.kfs[0]['t'] - A.kfs[-1]['t']
+    if gap > max_gap_s: return None
+    r = sim3_match(A, range(max(0, len(A.kfs) - n_kf), len(A.kfs)), B, range(min(n_kf, len(B.kfs))), min_inliers)
+    if r is None: return None
+    sc, R, t, ren = r
+    # continuity: B's first camera, moved into A, must be where A could have reached during the gap
+    C = np.array([-k['R'].T @ k['tv'] for k in A.kfs[-8:]]); ts = np.array([k['t'] for k in A.kfs[-8:]])
+    v = np.linalg.norm(C[-1] - C[0]) / max(ts[-1] - ts[0], 1e-3)
+    CA = C[-1]; CB0 = sc * R @ (-B.kfs[0]['R'].T @ B.kfs[0]['tv']) + t
+    if np.linalg.norm(CB0 - CA) > v * (3.0 * gap + 1.0): return None
+    apply_merge(A, B, sc, R, t, ren)
+    return f"{len(ren)} shared points, gap {gap:.1f} s, scale x{sc:.2f}"
+
+
+def reproj_check(K, A, B, kb, sc, R, t, ren):
+    """Median reprojection error (px) of fused points in B's keyframe kb after moving B into A, and their count."""
+    kf = B.kfs[kb]; Rn = kf['R'] @ R.T; tn = sc * kf['tv'] - Rn @ t
+    e = []
+    for db_, da_ in ren.items():
+        if db_ in kf['obs']:
+            x = Rn @ A.pts[da_] + tn
+            if x[2] <= 0: e.append(1e9); continue
+            u = K @ x; e.append(np.linalg.norm(u[:2] / u[2] - kf['obs'][db_]))
+    return (float(np.median(e)) if e else 1e9), len(e)
+
+
+def oriented_desc(img, uv, orb):
+    """ORB descriptors at given pixel positions, with orientation from the intensity centroid (as ORB does),
+    so they can be matched against rotation-invariant ORB features from another view.
+    Returns (indices into uv that got a descriptor, descriptors)."""
+    H, W = img.shape; r = 15; kps = []
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]; disk = xx ** 2 + yy ** 2 <= r * r
+    for i, (x, y) in enumerate(uv):
+        x, y = int(round(x)), int(round(y))
+        if x < r + 16 or y < r + 16 or x >= W - r - 16 or y >= H - r - 16: continue
+        p = img[y - r:y + r + 1, x - r:x + r + 1].astype(np.float32) * disk
+        ang = np.degrees(np.arctan2((p * yy).sum(), (p * xx).sum())) % 360
+        k = cv2.KeyPoint(float(uv[i][0]), float(uv[i][1]), 31, float(ang)); k.class_id = i; kps.append(k)
+    if not kps: return [], None
+    kps, des = orb.compute(img, kps)
+    return ([k.class_id for k in kps], des) if des is not None else ([], None)
+
+
+def _feat(mp, k, orb):
+    """Rotation- and scale-invariant ORB features of a keyframe image (cached on the keyframe)."""
+    kf = mp.kfs[k]
+    if 'pr' not in kf:
+        kp, des = orb.detectAndCompute(kf['img'], None) if 'img' in kf else ([], None)
+        kf['pr'] = (np.array([q.pt for q in kp]) if len(kp) else np.zeros((0, 2)), des)
+    return kf['pr']
+
+
+def verify_place(K, A, ka, B, kb, orb, min_inliers=30):
+    """Is B's keyframe kb looking at the place seen by A's keyframe ka? Match the two images with invariant ORB,
+    lift A's matches to its map points, solve PnP for kb in A's frame, then pair the inliers with B's own points
+    at the same pixels and fit the similarity between the two maps' frames.
+    Returns (scale, R, t, {B id: A id}, PnP inliers) or None."""
+    ub, db_ = _feat(B, kb, orb)
+    if db_ is None or len(db_) < min_inliers: return None
+    from scipy.spatial import cKDTree
+    ao = [(d, u) for d, u in A.kfs[ka]['obs'].items() if d in A.pts]
+    bo = [(d, u) for d, u in B.kfs[kb]['obs'].items() if d in B.pts and d not in B.weak]
+    if len(ao) < min_inliers or len(bo) < 10 or 'img' not in A.kfs[ka]: return None
+    pa_ids, da = oriented_desc(A.kfs[ka]['img'], [u for _, u in ao], orb)
+    if da is None or len(da) < min_inliers: return None
+    tb = cKDTree(np.array([u for _, u in bo]))
+    obj, img, pa = [], [], []
+    for m in cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(db_, da, k=2):
+        if len(m) < 2 or m[0].distance > 64 or m[0].distance > 0.8 * m[1].distance: continue
+        d = ao[pa_ids[m[0].trainIdx]][0]
+        obj.append(A.pts[d]); img.append(ub[m[0].queryIdx]); pa.append(d)
+    if len(obj) < min_inliers: return None
+    obj, img = np.array(obj), np.array(img, np.float64)
+    ok, rv, tv, inl = cv2.solvePnPRansac(obj, img, K, None, iterationsCount=500, reprojectionError=4.0,
+                                         confidence=0.999, flags=cv2.SOLVEPNP_EPNP)
+    if not ok or inl is None or len(inl) < min_inliers: return None
+    inl = inl[:, 0]
+    XA, XB, ren = [], [], {}
+    for i in inl:
+        dd, j = tb.query(img[i])
+        if dd < 3.0 and bo[j][0] not in ren:
+            ren[bo[j][0]] = pa[i]; XA.append(obj[i]); XB.append(B.pts[bo[j][0]])
+    if len(ren) < 12: return None
+    XA, XB = np.array(XA), np.array(XB)
+    rng = np.random.default_rng(0); best = None
+    tau = 0.05 * np.median(np.linalg.norm(XA - XA.mean(0), axis=1))
+    for _ in range(300):
+        sel = rng.choice(len(XA), 3, replace=False); sc, R, t = umeyama(XA[sel], XB[sel])
+        if not np.isfinite(sc) or sc <= 0: continue
+        good = np.linalg.norm(XA - (sc * XB @ R.T + t), axis=1) < tau
+        if best is None or good.sum() > best.sum(): best = good
+    if best is None or best.sum() < 10: return None
+    sc, R, t = umeyama(XA[best], XB[best])
+    keys = list(ren); ren = {keys[i]: ren[keys[i]] for i in np.nonzero(best)[0]}
+    return sc, R, t, ren, len(inl)
+
+
+def place_merge(maps, K, min_gap_s=8.0, min_matches=40, min_inliers=30, stride=2, log_fn=None):
+    """Place recognition across maps: for each later map, look for a keyframe whose image matches a keyframe of
+    an earlier map (invariant ORB votes), verify it geometrically (PnP into the earlier map, then a similarity
+    from points at the same pixels, then reprojection), and merge the later map into the earlier one.
+    Returns the remaining maps."""
+    bf = cv2.BFMatcher(cv2.NORM_HAMMING); orb = cv2.ORB_create(1000)
+    out = []
+    for B in maps:
+        merged = False
+        if out:
+            cands = []
+            for kb in range(0, len(B.kfs), stride):
+                _, db_ = _feat(B, kb, orb)
+                if db_ is None: continue
+                for ai, A in enumerate(out):
+                    for ka in range(0, len(A.kfs), stride):
+                        if A.kfs[ka]['t'] > B.kfs[kb]['t'] - min_gap_s: continue
+                        _, da = _feat(A, ka, orb)
+                        if da is None: continue
+                        n = sum(1 for m in bf.knnMatch(db_, da, k=2)
+                                if len(m) == 2 and m[0].distance < 64 and m[0].distance < 0.75 * m[1].distance)
+                        if n >= min_matches: cands.append((n, ai, ka, kb))
+            for n, ai, ka, kb in sorted(cands, reverse=True)[:12]:
+                A = out[ai]
+                r = verify_place(K, A, ka, B, kb, orb, min_inliers)
+                if r is None: continue
+                sc, R, t, ren, npnp = r
+                med, cnt = reproj_check(K, A, B, kb, sc, R, t, ren)
+                if med > 4.0: continue
+                apply_merge(A, B, sc, R, t, ren)
+                if log_fn: log_fn(f"place recognition: map at {B.kfs[0]['t']:.1f} s sees the place of {A.kfs[ka]['t']:.1f} s "
+                                  f"({npnp} PnP inliers, {len(ren)} fused points, reprojection {med:.1f} px, scale x{sc:.2f}); merged")
+                merged = True; break
+        if not merged: out.append(B)
+    for mp in out:
+        for kf in mp.kfs: kf.pop('img', None); kf.pop('pr', None)
+    return out
 
 
 def scale_correct(tr, mp, smooth=7):
@@ -633,6 +775,8 @@ def track_frames(gray_frames, times, K, W, H, cfg):
             if r: log('track', f"merged map at {mp.kfs[0]['t']:.1f} s into the previous one: {r}")
             else: out.append(mp)
         tr.maps = out
+    if cfg['tracker'].get('place_recognition', False):
+        tr.maps = place_merge(tr.maps, K, log_fn=lambda m: log('track', m))
     if cfg['tracker'].get('global_ba', True):         # offline: one full bundle adjustment per map
         import time
         for mp in tr.maps:
