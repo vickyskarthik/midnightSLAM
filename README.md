@@ -192,11 +192,7 @@ Loop closure is on the `loop-closure-wip` branch and doesn't work yet; see the n
 
 `pytest tests` runs geometry unit tests, map-bookkeeping regression tests and a full end-to-end run on the sample clip (about a minute). That run must track at least 80 % of the clip and agree with COLMAP to within 5 % of path length. CI runs all of them on every push.
 
-Planned next, in this order. Each change is accepted only if it beats the run-to-run range above on the tuning set, and it is then reported on the held-out set.
-
-1. Keep map points alive: oriented multi-scale descriptors, drop single bad observations instead of whole points, multi-view triangulation, point fusion, motion-only BA, and re-anchoring when keyframes are culled.
-2. Loop closure on top of that (see the `loop-closure-wip` branch).
-3. Validate the IMU path (above) on TUM-VI and on a phone recording.
+The roadmap is in [PLAN.md](PLAN.md). It has two tracks: a dependable phone-to-map tool (Track A, with ORB-SLAM3 and the phone's IMU) and our own SLAM (Track B), each with measurable exit criteria and a go/no-go at every milestone.
 
 ## Findings from the night walk
 
