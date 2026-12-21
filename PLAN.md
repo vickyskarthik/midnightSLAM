@@ -7,7 +7,7 @@ Two tracks, each with its own success criteria:
 - **Track A: a dependable tool.** Turn a handheld phone video, with the phone's IMU when available, into a metric-scale 3D map that someone else can install and run. It is built on proven components (COLMAP, ORB-SLAM3, OpenMVS).
 - **Track B: our own SLAM.** Build a monocular (later visual-inertial) tracker that is competitive with ORB-SLAM3 on public benchmarks. It is measured against Track A's ORB-SLAM3 baseline, and it plugs into the same pipeline (`tracker.backend: own`).
 
-Track A has priority. Track B is worked on when A is blocked (waiting on data or a recording) or once a Track A milestone is done.
+Track A has priority, starting with A0: making the existing night-walk video work camera-only. The IMU (A1, A2) helps future recordings, not this one. Track B is worked on when A is blocked, and B1 (rotation) is shared with A0.
 
 ## Rules for every change
 
@@ -21,6 +21,7 @@ Track A has priority. Track B is worked on when A is blocked (waiting on data or
 
 | # | Milestone | Exit criteria | Budget | Status |
 |---|---|---|---|---|
+| A0 | **The night walk, camera only** (the project's own dataset; it has no IMU) | Both trackers break in the same two places. At 20-25 s, 36 % of pixels are near-black and sensor noise and compression create corners that don't persist. At 60-65 s, a 19 deg/s street-corner turn. Approaches, each tested first on a synthetic test that reproduces the cause: low-light preprocessing (denoise + CLAHE/gamma) and rejecting low-contrast corners in dark areas, for both ORB-SLAM3 and our tracker; then B1's rotation handling. Exit, over 5 start frames: ORB-SLAM3 or our tracker covers ≥ 95 % of the walk in ≤ 2 maps, with no loss at 20-25 s or 60-65 s; error against COLMAP no worse than today (median 2.9 % for our tracker). | 3 sessions | not started; current priority |
 | A1 | Validate visual-inertial tracking on TUM-VI | ORB-SLAM3 monocular-inertial on TUM-VI room sequences (3 runs each): median ATE ≤ 5 cm and scale error < 3 %, against camera-only on the same data. The `vio` step + stitch reproduce the same scale and gravity on a TUM-VI sequence. | 1 session | blocked: needs `cdn2.vision.in.tum.de` allowed |
 | A2 | First phone recording end to end | One Open Camera Sensors walk (Android, protocol in `kit/`), about 2 min, returning to its start. Exit: IMU initialises; one map covers ≥ 90 % of the walk; scale error ≤ 3 % against a measured distance (tape or a known landmark spacing); the start and end positions agree within 1 % of path length. | 1-2 sessions after the recording | waiting for a recording |
 | A3 | Easy install | Docker image with ORB-SLAM3 + OpenMVS; `docker run` on the sample finishes in < 15 min on a laptop CPU. The sample clip gets IMU CSVs, so CI runs the IMU path. A config check fails early on missing paths or calibration. | 2 sessions | not started |
@@ -50,6 +51,6 @@ Baseline to beat: ORB-SLAM3 from the same start frames, scored the same way (`be
 
 ## Next actions
 
-1. A1 as soon as `cdn2.vision.in.tum.de` is allowed.
-2. B1 while waiting.
-3. A2 once a phone recording is available.
+1. A0: synthetic tests for dark, noisy regions; then low-light preprocessing on the night walk for both trackers.
+2. B1 (rotation-dominant motion), which A0's 60-65 s break also needs.
+3. A1 as soon as `cdn2.vision.in.tum.de` is allowed; A2 once a phone recording with IMU is available.
