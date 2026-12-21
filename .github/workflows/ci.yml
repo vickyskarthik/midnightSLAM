@@ -19,7 +19,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install midnightSLAM
         run: pip install -e . pytest
-      - name: Unit tests
-        run: pytest -q tests/test_geometry.py
+      - name: Unit and module tests (geometry, map bookkeeping, IMU, tracker on synthetic sequences)
+        run: pytest -q tests --ignore=tests/test_sample_run.py
       - name: End-to-end run on the sample clip
         run: pytest -q tests/test_sample_run.py
