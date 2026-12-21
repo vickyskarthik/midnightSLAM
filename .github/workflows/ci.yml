@@ -16,7 +16,7 @@ jobs:
           python-version: "3.11"
           cache: pip
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: (sudo apt-get update || true) && sudo apt-get install -y ffmpeg   # a broken third-party apt repo on the runner must not block ffmpeg
       - name: Install midnightSLAM
         run: pip install -e . pytest
       - name: Unit and module tests (geometry, map bookkeeping, IMU, tracker on synthetic sequences)
