@@ -222,6 +222,7 @@ Status: the conversion and levelling are covered by tests with synthetic data. T
 | `calibrate_camera.py` | checkerboard calibration |
 | `ocs_to_euroc.py` | OpenCamera Sensors to EuRoC (images + IMU) |
 | `imu_cam_check.py` | camera–IMU time offset and rotation from the data |
+| [`imu_viewer/`](kit/imu_viewer/) | live phone orientation in the browser: our own attitude filter next to Android's |
 | `orbslam3_*.yaml`, `ORBSLAM3_NOTES.md` | ORB-SLAM3 configs and build notes |
 
 ## Limitations
