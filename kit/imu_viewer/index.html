@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>midnightSLAM IMU viewer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;background:#11161c;color:#e8edf2;font:16px/1.4 system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:14px 18px;background:#1a222b}
+input,select,button{font:inherit;padding:8px 12px;border-radius:6px;border:1px solid #435160;background:#11161c;color:inherit}
+input{width:210px}button{cursor:pointer;background:#2a3846}#go{background:#f2b441;color:#1b1503;border-color:#f2b441;font-weight:600}
+:focus-visible{outline:2px solid #fff;outline-offset:2px}
+#msg{padding:8px 18px;color:#b9c6d2;min-height:40px}#msg.bad{color:#ff9d8a}
+#views{flex:1;min-height:0;display:flex}
+.view{flex:1;min-width:0;display:flex;flex-direction:column}.view+.view{border-left:1px solid #33414e}
+.view h2{margin:0;padding:6px 18px 0;font-size:18px}.view p{margin:0;padding:0 18px;color:#b9c6d2;font-variant-numeric:tabular-nums}
+.stage{flex:1;min-height:0;perspective:1100px;display:grid;place-items:center;overflow:hidden}
+@media(max-width:700px){.view .tilt{scale:.55}}
+.tilt{transform-style:preserve-3d;transform:rotateX(-18deg);width:0;height:0;position:relative}
+.floor{position:absolute;width:640px;height:640px;left:-320px;top:-320px;transform:translateY(230px) rotateX(90deg);
+background:repeating-linear-gradient(#33414e 0 1px,transparent 1px 64px),repeating-linear-gradient(90deg,#33414e 0 1px,transparent 1px 64px)}
+.phone{position:absolute;transform-style:preserve-3d;width:0;height:0}
+.f{position:absolute;display:grid;place-items:center;border-radius:4px}
+.front,.back{width:150px;height:310px;left:-75px;top:-155px;border-radius:18px}
+.front{background:#d9ecf7;border:7px solid #07090c;color:#12303f;font-weight:600;transform:translateZ(9px)}
+.front::before{content:"TOP";position:absolute;top:10px}
+.back{background:#53687b;transform:rotateY(180deg) translateZ(9px);font-weight:600}
+.back::after{content:"";position:absolute;left:16px;top:16px;width:40px;height:62px;border-radius:12px;background:#11161c}
+.s{background:#75899b}.l,.r{width:18px;height:282px;left:-9px;top:-141px}.l{transform:rotateY(-90deg) translateZ(75px)}.r{transform:rotateY(90deg) translateZ(75px)}
+.t,.b{width:122px;height:18px;left:-61px;top:-9px}.t{transform:rotateX(90deg) translateZ(155px);background:#f2b441}.b{transform:rotateX(-90deg) translateZ(155px)}
+footer{display:flex;flex-wrap:wrap;gap:8px 28px;padding:12px 18px;background:#1a222b;font-variant-numeric:tabular-nums}
+</style></head><body>
+<header><label for="ip">Phone address</label><input id="ip" placeholder="192.168.1.5:8080" spellcheck="false">
+<button id="go">Connect</button><button id="align">Align</button><button id="restart">Restart filter</button><button id="demo">Demo motion</button></header>
+<div id="msg" role="status">In SensorServer, set Sampling Rate to 10000 and press Start. Type the address it shows, then press Connect.</div>
+<div id="views"></div>
+<footer><span id="diff">Difference –</span><span id="bias">Gyro bias –</span><span id="still"></span><span id="hz">0 Hz</span></footer>
+<template id="tpl"><section class="view"><h2></h2><p>–</p><div class="stage"><div class="tilt"><div class="floor"></div><div class="phone">
+<div class="f back"></div><div class="f s l"></div><div class="f s r"></div><div class="f s t"></div><div class="f s b"></div><div class="f front">SCREEN</div></div></div></div></section></template>
+<script src="filter.js"></script>
+<script>
+const {AttitudeFilter,qmul,qnorm,qexp,qmat,G}=Attitude,$=i=>document.getElementById(i),DEG=180/Math.PI;
+const GYRO='android.sensor.gyroscope',ACC='android.sensor.accelerometer',ROT='android.sensor.game_rotation_vector';
+// Quaternions are [x,y,z,w], device -> world, world z up. Device axes: x screen right, y screen top, z out of the screen.
+function quat(v){let[x,y,z,w]=v;if(w===undefined)w=Math.sqrt(Math.max(0,1-x*x-y*y-z*z));return qnorm([x,y,z,w])}
+function rotz(a,R){const c=Math.cos(a),s=Math.sin(a);return[R[0].map((v,i)=>c*v-s*R[1][i]),R[0].map((v,i)=>s*v+c*R[1][i]),R[2]]}
+// Heading: where the phone's top points; if it stands upright, where its back points.
+function heading(R){const up=Math.abs(R[2][1])>.8;return Math.atan2(up?-R[0][2]:R[0][1],up?-R[1][2]:R[1][1])}
+// World (east,north,up) -> CSS (right,down,toward viewer); CSS element -> device flips y.
+function css(R){const M=[R[0],R[2].map(v=>-v),R[1].map(v=>-v)].map(r=>[r[0],-r[1],r[2]]);
+ return`matrix3d(${[0,1,2].map(c=>[M[0][c],M[1][c],M[2][c],0].map(v=>v.toFixed(6)).join()).join()},0,0,0,1)`}
+class View{constructor(title){const e=$('tpl').content.cloneNode(true).firstElementChild;$('views').append(e);
+  this.h=e.querySelector('h2');this.p=e.querySelector('p');this.m=e.querySelector('.phone');this.title(title);this.clear()}
+ title(t){this.h.textContent=t}
+ clear(){this.R=null;this.yaw=null;this.p.textContent='Waiting for data';this.m.style.transform=''}
+ set(q){this.R=qmat(q)}
+ align(){if(this.R)this.yaw=heading(this.R)}
+ draw(){if(!this.R)return null;const A=rotz(this.yaw??0,this.R);this.m.style.transform=css(A);
+  const y=Math.atan2(-A[0][1],A[1][1])*DEG,p=Math.asin(Math.max(-1,Math.min(1,A[2][1])))*DEG,r=Math.atan2(-A[2][0],A[2][2])*DEG;
+  this.p.textContent=`Yaw ${Math.round(y)+0}°  Pitch ${Math.round(p)+0}°  Roll ${Math.round(r)+0}°`;return A}}
+const ref=new View('Android fusion'),own=new View('midnightSLAM filter'),f=new AttitudeFilter();
+let ws=null,want=false,timer=0,n=0,slow=0,sim=null,noRef=false,aligned=false;
+function align(){ref.align();own.align()}
+function clear(){f.reset();ref.clear();own.clear();aligned=false;n=0;slow=0}
+function say(t,bad){$('msg').textContent=t;$('msg').className=bad?'bad':''}
+function onImu(type,t,v){if(!Array.isArray(v)||v.length<3||!v.every(Number.isFinite)||!Number.isFinite(t))return;
+ if(type===GYRO){f.gyro(t,v.slice(0,3));n++}else if(type===ACC)f.accel(t,v.slice(0,3));else if(type===ROT)ref.set(quat(v));
+ if(f.ready)own.set(f.q);
+ if(!aligned&&f.ready&&(ref.R||noRef)){align();aligned=true}}
+function stop(){want=false;clearTimeout(timer);if(ws){const w=ws;ws=null;w.close()}sim=null;$('go').textContent='Connect';$('demo').textContent='Demo motion'}
+function open(){const a=$('ip').value.trim().replace(/^\w+:\/\//,'').replace(/\/.*$/,'');
+ if(!a){stop();return say('Type the address shown in the app first.',true)}
+ const addr=a.includes(':')?a:a+':8080',types=noRef?[GYRO,ACC]:[GYRO,ACC,ROT];let w;
+ try{w=new WebSocket(`ws://${addr}/sensors/connect?types=${encodeURIComponent(JSON.stringify(types))}`)}
+ catch(e){stop();return say('That address is not valid. Example: 192.168.1.5:8080',true)}
+ ws=w;want=true;clear();ref.title(noRef?'Android fusion (not on this phone)':'Android fusion');$('go').textContent='Disconnect';say('Connecting to '+addr+' …');
+ w.onopen=()=>{if(ws===w)say('Connected. Keep the phone still for 2 seconds so the filter can learn the gyro bias, then rotate it.')};
+ w.onmessage=e=>{if(ws!==w)return;let m;try{m=JSON.parse(e.data)}catch(_){return}onImu(m.type,m.timestamp*1e-9,m.values)};
+ w.onclose=e=>{if(ws!==w)return;ws=null;if(!want)return;
+  if(e.code===4001&&e.reason.includes(ROT)&&!noRef){noRef=true;return open()}
+  if(e.code>=4000){stop();return say('The app closed the connection: '+(e.reason||'code '+e.code),true)}
+  say('No connection to '+addr+'. Check that the app is running and both devices share a network. Retrying …',true);timer=setTimeout(open,2000)}}
+$('go').onclick=()=>{if(want){stop();say('Disconnected.')}else{stop();noRef=false;open()}};
+$('ip').onkeydown=e=>{if(e.key==='Enter'){stop();noRef=false;open()}};
+$('align').onclick=align;
+$('restart').onclick=()=>{f.reset();own.clear();aligned=false};
+// Demo: a simulated phone with a noisy, biased gyro. The left view is then the simulated truth.
+const randn=()=>Math.sqrt(-2*Math.log(1-Math.random()))*Math.cos(2*Math.PI*Math.random());
+function step(){const dt=.01,s=sim.k*dt,rate=t=>t<2?[0,0,0]:[1.3*Math.sin(1.1*t),1.1*Math.sin(.8*t+1),.9*Math.sin(.5*t+2)];
+ const up=qmat(sim.q)[2];onImu(ROT,s,sim.q);onImu(ACC,s,up.map(v=>v*G+.03*randn()));onImu(GYRO,s,rate(s).map((v,i)=>v+[.02,-.015,.025][i]+.003*randn()));
+ sim.q=qnorm(qmul(sim.q,qexp(rate(s+dt/2).map(v=>v*dt))));sim.k++}
+$('demo').onclick=()=>{if(sim){stop();return say('Demo stopped.')}stop();clear();noRef=false;ref.title('Simulated truth');
+ sim={q:qnorm(qexp([.8,0,0])),k:0,t0:performance.now()};$('demo').textContent='Stop demo';say('Demo: simulated sensors with noise and bias, not your phone.')};
+function draw(now){if(sim){const due=(now-sim.t0)/10;if(due-sim.k>100)sim.t0+=(due-sim.k)*10;while(sim.k<(now-sim.t0)/10)step()}
+ const A=ref.draw(),B=own.draw();
+ if(A&&B){const tr=A.reduce((s,r,i)=>s+r.reduce((p,v,j)=>p+v*B[i][j],0),0),tilt=A[2].reduce((s,v,j)=>s+v*B[2][j],0);
+  $('diff').textContent=`Difference ${(Math.acos(Math.max(-1,Math.min(1,(tr-1)/2)))*DEG).toFixed(1)}° (tilt only ${(Math.acos(Math.min(1,tilt))*DEG).toFixed(1)}°)`}
+ else $('diff').textContent='Difference –';
+ $('bias').textContent=f.ready?'Gyro bias '+f.b.map(v=>(v*DEG).toFixed(2)).join(', ')+' °/s':'Gyro bias –';
+ $('still').textContent=f.ready?(f.still?'Still: learning bias':'Moving'):'';requestAnimationFrame(draw)}
+requestAnimationFrame(draw);
+setInterval(()=>{$('hz').textContent=n+' Hz gyro';slow=want&&n>0&&n<40?slow+1:0;
+ if(slow===3)say(`Only ${n} gyro samples per second. In SensorServer's settings, set Sampling Rate to 10000 (microseconds), then restart its server.`,true);n=0},1000);
+</script></body></html>
